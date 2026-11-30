@@ -7,6 +7,12 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  listAvailableModels,
+  parseModelDisplay,
+  readConversationTelemetry,
+  readQuotaSnapshot,
+} from './metrics-quota.mjs';
 import { readJsonSafe, resolveAppDataDir, resolveSharedRuntimeDir } from './paths.mjs';
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
@@ -485,6 +491,82 @@ export class AntigravityUpstream {
     return { ok: true, conversationId: cid, output: stdout.trim() };
   }
 
+  getConversationTelemetry(conversationId) {
+    const rt = this.getRuntimeInfo();
+    return readConversationTelemetry(conversationId, rt.appDataDir);
+  }
+
+  getQuotaAndModels(conversationId = '') {
+    const rt = this.getRuntimeInfo();
+    return {
+      telemetry: conversationId ? readConversationTelemetry(conversationId, rt.appDataDir) : null,
+      quota: readQuotaSnapshot(rt.appDataDir),
+      models: listAvailableModels(rt.appDataDir),
+    };
+  }
+
+  async compactConversation(conversationId, instructions = '') {
+    const cid = String(conversationId || '').trim();
+    if (!SAFE_CID_RE.test(cid)) throw new Error('无效的 conversationId');
+    const suffix = String(instructions || '').trim();
+    const cmd = suffix ? `/compact ${suffix}` : '/compact';
+    return this.sendMessageToConversation(cid, cmd);
+  }
+
+  async switchConversationModel({ conversationId = '', model, prompt = '', title = '' } = {}) {
+    const targetModel = String(model || '').trim();
+    if (!targetModel) throw new Error('未指定目标模型');
+
+    const cid = String(conversationId || '').trim();
+    if (!cid) {
+      const created = await this.createConversation({
+        title,
+        model: targetModel,
+        prompt: String(prompt || '').trim() || '你好，请准备开始新的任务。',
+      });
+      return { conversation: created, model: parseModelDisplay(targetModel) };
+    }
+
+    const prevConv = await this.getConversation(cid);
+    const recent = this.readTranscriptEntries(cid, { limit: 6 });
+    const arts = this.listArtifacts(cid);
+    const digestLines = [];
+    for (const entry of recent.entries || []) {
+      if (entry.kind === 'user' && entry.text) {
+        digestLines.push(`- 用户: ${entry.text.replace(/\s+/g, ' ').slice(0, 180)}`);
+      } else if (entry.kind === 'assistant' && entry.text) {
+        digestLines.push(`- 助手: ${entry.text.replace(/\s+/g, ' ').slice(0, 220)}`);
+      }
+    }
+
+    const headerParts = [
+      `请继续承接上一轮对话 [${prevConv.title}](conversation://${cid}) 的上下文与工作进度。`,
+    ];
+    if (arts.length > 0) {
+      headerParts.push(`关联产物文件：${arts.map((a) => a.name).join(', ')}`);
+    }
+    if (digestLines.length > 0) {
+      headerParts.push(`近期对话摘要：\n${digestLines.join('\n')}`);
+    }
+    const userInstruction = String(prompt || '').trim() || '请基于上述上下文确认当前状态并等待或继续下一步。';
+    headerParts.push(`当前任务指令：\n${userInstruction}`);
+
+    const parsedModel = parseModelDisplay(targetModel);
+    const nextTitle = title || prevConv.title;
+    const created = await this.createConversation({
+      title: nextTitle,
+      model: parsedModel.modelId || targetModel,
+      projectId: prevConv.projectId || '',
+      prompt: headerParts.join('\n\n'),
+    });
+
+    return {
+      conversation: created,
+      previousConversationId: cid,
+      model: parsedModel,
+    };
+  }
+
   _execAgentApi(args, rt, projectId = '') {
     return new Promise((resolve, reject) => {
       const env = { ...this.env };
@@ -932,7 +1014,11 @@ export class TranscriptHub extends EventEmitter {
       const { entries, nextByteOffset } = this.upstream.readIncrementalTranscript(cid, entry.byteOffset);
       entry.byteOffset = nextByteOffset;
       if (entries.length > 0) {
-        this._broadcast(entry, 'session.delta', { conversationId: cid, entries });
+        this._broadcast(entry, 'session.delta', {
+          conversationId: cid,
+          entries,
+          telemetry: this.upstream.getConversationTelemetry(cid),
+        });
       }
 
       const nextArtSig = this._artifactSignature(cid);
@@ -955,6 +1041,7 @@ export class TranscriptHub extends EventEmitter {
             prevRunState: prev,
             title: conv.title,
             updateTime: conv.updateTime,
+            telemetry: this.upstream.getConversationTelemetry(cid),
           });
         }
       } catch {}

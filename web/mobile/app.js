@@ -32,6 +32,13 @@
     artifacts: [],
     selectedArtifact: '',
     actionTargetConv: null,
+    telemetry: null,
+    quota: null,
+    modelCatalog: [],
+    pickerFamilyId: 'gemini-4-carbon',
+    pickerTier: 'medium',
+    pendingSwitchModelId: '',
+    preferredNewModelId: localStorage.getItem('agy_preferred_model') || 'gemini-4-carbon-medium',
     notifyEnabled: localStorage.getItem('agy_notify') === '1',
     ws: null,
     wsConnected: false,
@@ -223,6 +230,14 @@
         applyPolicy(st.policy);
         state.projects = st.upstream?.projects || [];
         renderProjectSelectors();
+        rpcCall('telemetry.get', { conversationId: state.activeConvId || '' })
+          .then((tm) => {
+            if (tm.models?.families) state.modelCatalog = tm.models.families;
+            if (tm.quota) state.quota = tm.quota;
+            if (tm.telemetry) state.telemetry = tm.telemetry;
+            renderCapsules();
+          })
+          .catch(() => {});
         await refreshConversationList();
         if (state.activeConvId) {
           await openConversation(state.activeConvId, { silentError: true });
@@ -301,6 +316,10 @@
     if (event === 'session.delta' && data.conversationId === state.activeConvId) {
       const wasNearBottom = isScrollerNearBottom();
       mergeIncrementalEntries(data.entries || []);
+      if (data.telemetry) {
+        state.telemetry = data.telemetry;
+        renderCapsules();
+      }
       renderMessages();
       if (wasNearBottom) scrollToBottom();
       return;
@@ -322,6 +341,10 @@
         const prev = state.activeConv.runState;
         state.activeConv.runState = data.runState;
         if (data.title) state.activeConv.title = data.title;
+        if (data.telemetry) {
+          state.telemetry = data.telemetry;
+          renderCapsules();
+        }
         renderTopbar();
         if (prev === 'RUN_STATE_RUNNING' && data.runState === 'RUN_STATE_IDLE') {
           notifyTurnFinished(state.activeConv.title);
@@ -370,6 +393,7 @@
       applyPolicy(data.policy);
       state.projects = data.upstream?.projects || [];
       showAppView();
+      renderCapsules();
       renderProjectSelectors();
       connectWebSocket();
     } catch {
@@ -522,7 +546,10 @@
       state.hasMore = Boolean(res.hasMore);
       state.nextBeforeStep = res.nextBeforeStep;
       state.artifacts = res.artifacts || [];
+      state.telemetry = res.telemetry || null;
+      state.pendingSwitchModelId = '';
       renderTopbar();
+      renderCapsules();
       renderArtifactIndicators();
       renderMessages();
       scrollToBottom(true);
@@ -687,6 +714,9 @@
 
     if (!state.activeConvId) {
       $('new-chat-prompt').value = text;
+      if (state.preferredNewModelId) {
+        $('new-chat-model').value = state.preferredNewModelId;
+      }
       $('new-chat-modal').classList.remove('hidden');
       return;
     }
@@ -694,6 +724,27 @@
     const sendBtn = $('btn-send');
     sendBtn.disabled = true;
     try {
+      // If user armed a model switch for this conversation, seamlessly carry over context to new model
+      if (state.pendingSwitchModelId) {
+        const targetModel = state.pendingSwitchModelId;
+        state.pendingSwitchModelId = '';
+        renderCapsules();
+        $('composer-input').value = '';
+        $('composer-input').style.height = 'auto';
+        showToast('⚡ 正在携当前上下文切换模型...');
+        const swRes = await rpcCall('session.switchModel', {
+          conversationId: state.activeConvId,
+          model: targetModel,
+          prompt: text,
+        });
+        await refreshConversationList();
+        if (swRes.conversation?.id) {
+          await openConversation(swRes.conversation.id);
+        }
+        showToast(`✅ 已切换至 ${swRes.model?.familyName || targetModel}`);
+        return;
+      }
+
       // Optimistically append user message
       state.entries.push({
         stepIndex: Date.now(),
@@ -755,6 +806,491 @@
       }
     } catch (err) {
       viewer.innerHTML = `<div class="msg-error">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  // ---------- Telemetry Capsules, Context/Quota Sheet & Model Switcher ----------
+  const DEFAULT_MODEL_FAMILIES = [
+    {
+      id: 'gemini-4-carbon',
+      name: 'Gemini 4 Carbon',
+      shortName: 'Carbon',
+      color: '#d97706',
+      description: '旗舰深度架构与复杂推理模型',
+      efforts: [
+        { tier: 'low', label: 'Low', modelId: 'gemini-4-carbon-low' },
+        { tier: 'medium', label: 'Medium', modelId: 'gemini-4-carbon-medium' },
+        { tier: 'high', label: 'High', modelId: 'gemini-4-carbon-high' },
+      ],
+      defaultTier: 'medium',
+    },
+    {
+      id: 'gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      shortName: 'Neon',
+      color: '#3b82f6',
+      description: '全能前沿推理模型，支持 Extra 极高思考档位',
+      efforts: [
+        { tier: 'low', label: 'Low', modelId: 'gemini-4-neon-low' },
+        { tier: 'medium', label: 'Medium', modelId: 'gemini-4-neon-medium' },
+        { tier: 'high', label: 'High', modelId: 'gemini-4-neon-high' },
+        { tier: 'xhigh', label: 'Extra', modelId: 'gemini-4-neon-xhigh' },
+      ],
+      defaultTier: 'medium',
+    },
+    {
+      id: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      shortName: 'Hydrogen',
+      color: '#06b6d4',
+      description: '高速高性价比主力编码模型',
+      efforts: [
+        { tier: 'low', label: 'Low', modelId: 'gemini-4-hydrogen-tiered-low' },
+        { tier: 'medium', label: 'Medium', modelId: 'gemini-4-hydrogen-tiered-medium' },
+        { tier: 'high', label: 'High', modelId: 'gemini-4-hydrogen-tiered-high' },
+        { tier: 'xhigh', label: 'Extra', modelId: 'gemini-4-hydrogen-tiered-xhigh' },
+      ],
+      defaultTier: 'high',
+    },
+    {
+      id: 'orchestrator',
+      name: 'Orchestrator',
+      shortName: 'Orchestrator',
+      color: '#8b5cf6',
+      description: '自动协同旗舰规划器与高速执行器',
+      efforts: [{ tier: '', label: 'Auto', modelId: 'gemini-pro-orchestrator' }],
+      defaultTier: '',
+    },
+    {
+      id: 'claude-opus-5-5',
+      name: 'Claude Opus 5.5',
+      shortName: 'Opus 5.5',
+      color: '#e07b53',
+      description: 'Anthropic 旗舰深度思考与代码审查模型',
+      efforts: [
+        { tier: 'low', label: 'Low', modelId: 'claude-opus-5-5-low' },
+        { tier: 'medium', label: 'Medium', modelId: 'claude-opus-5-5-medium' },
+        { tier: 'high', label: 'High', modelId: 'claude-opus-5-5-high' },
+      ],
+      defaultTier: 'high',
+    },
+    {
+      id: 'claude-sonnet-5-5',
+      name: 'Claude Sonnet 5.5',
+      shortName: 'Sonnet 5.5',
+      color: '#f97316',
+      description: 'Anthropic 均衡编码与快速迭代模型',
+      efforts: [
+        { tier: 'low', label: 'Low', modelId: 'claude-sonnet-5-5-low' },
+        { tier: 'medium', label: 'Medium', modelId: 'claude-sonnet-5-5-medium' },
+        { tier: 'high', label: 'High', modelId: 'claude-sonnet-5-5-high' },
+      ],
+      defaultTier: 'medium',
+    },
+    {
+      id: 'tier-aliases',
+      name: '通用档位别名 (Aliases)',
+      shortName: 'Alias',
+      color: '#10b981',
+      description: '自动映射到当前账号对应档位的可用模型',
+      efforts: [
+        { tier: 'flash_lite', label: 'Flash Lite', modelId: 'flash_lite' },
+        { tier: 'flash', label: 'Flash', modelId: 'flash' },
+        { tier: 'pro', label: 'Pro', modelId: 'pro' },
+      ],
+      defaultTier: 'pro',
+    },
+  ];
+
+  function getModelFamilies() {
+    return Array.isArray(state.modelCatalog) && state.modelCatalog.length > 0
+      ? state.modelCatalog
+      : DEFAULT_MODEL_FAMILIES;
+  }
+
+  function resolveModelBadge(rawOrObj) {
+    if (rawOrObj && typeof rawOrObj === 'object' && rawOrObj.familyName) {
+      return rawOrObj;
+    }
+    const raw = String(rawOrObj || '').trim();
+    const families = getModelFamilies();
+    if (!raw) {
+      return {
+        modelId: '',
+        familyId: 'gemini-4-carbon',
+        familyName: 'Gemini 4 Carbon',
+        effortLabel: 'Medium',
+        color: '#d97706',
+      };
+    }
+    const paren = raw.match(/^(.*?)\s*\((off|minimal|low|medium|high|xhigh|extra|max)(?:\s+thinking)?\)$/i);
+    if (paren) {
+      const famName = paren[1].trim();
+      const effRaw = paren[2].toLowerCase();
+      const normTier = effRaw === 'extra' ? 'xhigh' : effRaw;
+      const tierLabels = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
+      const hitFam = families.find((f) => f.name.toLowerCase() === famName.toLowerCase());
+      if (hitFam) {
+        const hitEf = (hitFam.efforts || []).find((e) => e.tier === normTier) || hitFam.efforts[0];
+        return {
+          modelId: hitEf.modelId,
+          familyId: hitFam.id,
+          familyName: hitFam.name,
+          effortLabel: tierLabels[normTier] || paren[2],
+          color: hitFam.color || '#3b82f6',
+        };
+      }
+    }
+    for (const fam of families) {
+      if (fam.name.toLowerCase() === raw.toLowerCase()) {
+        const def = fam.efforts.find((e) => e.tier === fam.defaultTier) || fam.efforts[0];
+        return {
+          modelId: def.modelId,
+          familyId: fam.id,
+          familyName: fam.name,
+          effortLabel: def.tier ? def.label : '',
+          color: fam.color || '#3b82f6',
+        };
+      }
+      for (const ef of fam.efforts || []) {
+        if (ef.modelId.toLowerCase() === raw.toLowerCase()) {
+          return {
+            modelId: ef.modelId,
+            familyId: fam.id,
+            familyName: fam.name,
+            effortLabel: ef.tier ? ef.label : '',
+            color: fam.color || '#3b82f6',
+          };
+        }
+      }
+    }
+    const m = raw.match(/^(.*?)(?:-tiered)?-(off|minimal|low|medium|high|xhigh|extra|max)(?:-thinking)?$/i);
+    const base = m ? m[1] : raw;
+    const tierRaw = m ? m[2].toLowerCase() : '';
+    const tierMap = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', extra: 'Extra', max: 'Max' };
+    return {
+      modelId: raw,
+      familyId: base.toLowerCase(),
+      familyName: base.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+      effortLabel: tierMap[tierRaw] || '',
+      color: /carbon/i.test(raw) ? '#d97706' : /claude|opus|sonnet/i.test(raw) ? '#e07b53' : /hydrogen/i.test(raw) ? '#06b6d4' : '#3b82f6',
+    };
+  }
+
+  function fmtTokPrecise(n) {
+    const val = Number(n || 0);
+    if (!Number.isFinite(val) || val <= 0) return '0';
+    if (val < 1000) return String(Math.round(val));
+    if (val < 1_000_000) return `${(val / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return `${(val / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
+  }
+
+  function fmtTokCompact(n) {
+    const val = Number(n || 0);
+    if (!Number.isFinite(val) || val <= 0) return '0';
+    if (val < 1000) return String(Math.round(val));
+    if (val < 100_000) return `${(val / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    if (val < 1_000_000) return `${Math.round(val / 1000)}k`;
+    return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+
+  function formatQuotaReset(resetSec, isWeekly) {
+    const sec = Number(resetSec || 0);
+    if (!sec) return '等待额度刷新';
+    const nowSec = Math.floor(Date.now() / 1000);
+    const diff = sec - nowSec;
+    if (diff <= 0) return '即将重置';
+    if (!isWeekly || diff < 6 * 3600) {
+      const h = Math.floor(diff / 3600);
+      const m = Math.max(1, Math.floor((diff % 3600) / 60));
+      return h > 0 ? `Resets in ${h}h ${m}m` : `Resets in ${m}m`;
+    }
+    const d = new Date(sec * 1000);
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `Resets ${days[d.getDay()]} ${hh}:${mm}`;
+  }
+
+  function renderCapsules() {
+    // 1. Model + Thinking Effort capsule
+    const isArmed = Boolean(state.pendingSwitchModelId);
+    const modelInfo = isArmed
+      ? resolveModelBadge(state.pendingSwitchModelId)
+      : state.activeConvId && state.telemetry?.model?.modelId
+        ? resolveModelBadge(state.telemetry.model)
+        : resolveModelBadge(state.preferredNewModelId);
+
+    const modelPill = $('pill-model');
+    const dotEl = $('pill-model-dot');
+    const nameEl = $('pill-model-name');
+    const effEl = $('pill-model-effort');
+
+    modelPill.classList.toggle('armed', isArmed);
+    dotEl.style.background = modelInfo.color || '#d97706';
+    nameEl.textContent = isArmed ? `切换 → ${modelInfo.familyName}` : modelInfo.familyName;
+    if (modelInfo.effortLabel) {
+      effEl.textContent = modelInfo.effortLabel;
+      effEl.classList.remove('hidden');
+    } else {
+      effEl.classList.add('hidden');
+    }
+
+    // 2. Context SVG ring + ratio capsule
+    const ctxPill = $('pill-context');
+    const ctxArc = $('pill-ctx-arc');
+    const ctxText = $('pill-ctx-text');
+    const C = 42.73; // 2 * Math.PI * 6.8
+    const ctx = state.telemetry?.context;
+    if (ctx && ctx.limit > 0) {
+      const pct = Math.max(0, Math.min(100, Number(ctx.usedPct || 0)));
+      const dash = (pct / 100) * C;
+      ctxArc.setAttribute('stroke-dasharray', `${dash.toFixed(1)} ${C.toFixed(1)}`);
+      const isCrit = pct >= 85;
+      ctxPill.classList.toggle('crit', isCrit);
+      ctxArc.setAttribute('stroke', isCrit ? '#ef4444' : pct >= 50 ? '#eab308' : '#38bdf8');
+      ctxText.textContent = `${fmtTokPrecise(ctx.used)} / ${fmtTokCompact(ctx.limit)}`;
+    } else {
+      ctxPill.classList.remove('crit');
+      ctxArc.setAttribute('stroke-dasharray', `0 ${C.toFixed(1)}`);
+      ctxArc.setAttribute('stroke', '#eab308');
+      ctxText.textContent = `0 / 512k`;
+    }
+
+    // 3. Generation speed + TTFT capsule
+    const speedPill = $('pill-speed');
+    const speedText = $('pill-speed-text');
+    const sp = state.telemetry?.speed;
+    if (sp && sp.tokPerSec > 0) {
+      speedPill.classList.remove('hidden');
+      const ttftPart = sp.ttftSec > 0 ? ` · ${sp.mode || 'TTFT'} ${Number(sp.ttftSec).toFixed(1)}s` : '';
+      speedText.textContent = `${sp.tokPerSec} tok/s${ttftPart}`;
+    } else {
+      speedPill.classList.add('hidden');
+    }
+  }
+
+  function renderTelemetryModal() {
+    const ctx = state.telemetry?.context;
+    const limit = ctx?.limit || 512_000;
+    const used = ctx?.used || 0;
+    const cached = ctx?.cached || 0;
+    const uncached = ctx?.uncached || 0;
+    const free = ctx ? ctx.free : limit;
+    const usedPct = ctx ? ctx.usedPct : 0;
+    const cachedPct = ctx ? ctx.cachedPct : 0;
+    const uncachedPct = ctx ? ctx.uncachedPct : 0;
+    const freePct = ctx ? ctx.freePct : 100;
+
+    const pctDisplay = usedPct >= 10 ? Math.round(usedPct) : Math.round(usedPct * 10) / 10;
+    $('ctx-used-pct').textContent = `${pctDisplay}% used`;
+    $('ctx-used-pct').style.color = usedPct >= 85 ? '#f87171' : '#facc15';
+    $('ctx-used-ratio').textContent = `${fmtTokCompact(used)} / ${fmtTokCompact(limit)}`;
+
+    $('ctx-bar-cached').style.width = `${Math.min(100, cachedPct)}%`;
+    $('ctx-bar-uncached').style.width = `${Math.min(Math.max(0, 100 - cachedPct), uncachedPct)}%`;
+
+    $('ctx-val-cached').textContent = fmtTokCompact(cached);
+    $('ctx-pct-cached').textContent = `${cachedPct.toFixed(1)}%`;
+    $('ctx-val-uncached').textContent = fmtTokCompact(uncached);
+    $('ctx-pct-uncached').textContent = `${uncachedPct.toFixed(1)}%`;
+    $('ctx-val-free').textContent = fmtTokCompact(free);
+    $('ctx-pct-free').textContent = `${freePct.toFixed(1)}%`;
+
+    $('ctx-cache-hit').textContent = `${(ctx?.lastCacheHitPct || 0).toFixed(1)}%`;
+    $('ctx-cache-avg').textContent = `avg ${(ctx?.avgCacheHitPct || 0).toFixed(1)}%`;
+    $('ctx-out-split').textContent = `Think ${fmtTokCompact(ctx?.totalThink || 0)} · Resp ${fmtTokCompact(ctx?.totalResp || 0)}`;
+    $('ctx-turns-calls').textContent = `${ctx?.turns || 0} turns · ${ctx?.calls || 0} calls`;
+
+    const canCompact = Boolean(state.activeConvId) && state.policy.accessMode !== 'readonly';
+    $('btn-trigger-compact').classList.toggle('hidden', !canCompact);
+
+    // Antigravity Dual-Pool Quota
+    const q = state.quota;
+    const poolsEl = $('quota-pools-container');
+    if (!q || !q.available) {
+      $('quota-tier-badge').textContent = 'Quota';
+      $('quota-updated-time').textContent = '';
+      poolsEl.innerHTML = `<div style="padding:12px 4px;color:#9ca3af;font-size:12.5px">暂未读取到本机配额快照（请确认电脑端 Antigravity 已登录并生成配额状态）</div>`;
+      return;
+    }
+
+    $('quota-tier-badge').textContent = q.tierName || 'Antigravity';
+    $('quota-updated-time').textContent = q.updatedAt ? `更新于 ${formatRelTime(q.updatedAt)}` : '';
+
+    const items = [
+      { label: 'Gemini · 5h', dot: '#3b82f6', cls: 'gemini', win: q.gemini?.fiveHour, weekly: false },
+      { label: 'Gemini · Weekly', dot: '#3b82f6', cls: 'gemini', win: q.gemini?.weekly, weekly: true },
+      { label: 'Claude / GPT · 5h', dot: '#e07b53', cls: 'claude', win: q.claude?.fiveHour, weekly: false },
+      { label: 'Claude / GPT · Weekly', dot: '#e07b53', cls: 'claude', win: q.claude?.weekly, weekly: true },
+    ].filter((it) => it.win);
+
+    poolsEl.innerHTML = items
+      .map((it) => {
+        const usedP = Math.max(0, Math.min(100, Number(it.win.usedPct || 0)));
+        const lit = usedP > 0 ? Math.max(1, Math.min(20, Math.round((usedP / 100) * 20))) : 0;
+        let segHtml = '';
+        for (let i = 0; i < 20; i++) {
+          segHtml += `<i class="q-seg ${i < lit ? 'on ' + it.cls : ''}"></i>`;
+        }
+        const paceHtml =
+          typeof it.win.pacePct === 'number'
+            ? `<div class="pace-track"><div class="pace-line"></div><span class="pace-tick" style="left:${it.win.pacePct}%"></span></div>`
+            : `<div class="pace-track"><div class="pace-line"></div></div>`;
+
+        return `<div class="quota-box">
+          <div class="quota-top">
+            <span style="display:inline-flex;align-items:center;gap:6px"><i class="cap-dot" style="background:${it.dot}"></i>${escapeHtml(it.label)}</span>
+            <span>${usedP.toFixed(1)}% used</span>
+          </div>
+          <div class="quota-segs">${segHtml}</div>
+          ${paceHtml}
+          <div class="quota-reset">${escapeHtml(formatQuotaReset(it.win.resetSec, it.weekly))}</div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  async function refreshTelemetryAndQuota(showFeedback = false) {
+    try {
+      const tm = await rpcCall('telemetry.get', { conversationId: state.activeConvId || '' });
+      if (tm.models?.families) state.modelCatalog = tm.models.families;
+      if (tm.quota) state.quota = tm.quota;
+      if (tm.telemetry) state.telemetry = tm.telemetry;
+      renderCapsules();
+      if (!$('telemetry-modal').classList.contains('hidden')) {
+        renderTelemetryModal();
+      }
+      if (showFeedback) showToast('已同步最新上下文与配额');
+    } catch (err) {
+      if (showFeedback) showToast(err.message);
+    }
+  }
+
+  function openTelemetryModal() {
+    closeDrawer();
+    renderTelemetryModal();
+    $('telemetry-modal').classList.remove('hidden');
+    refreshTelemetryAndQuota(false);
+  }
+
+  function syncPickerFromModelId(modelId) {
+    const families = getModelFamilies();
+    const clean = String(modelId || '').trim();
+    for (const fam of families) {
+      for (const ef of fam.efforts || []) {
+        if (ef.modelId.toLowerCase() === clean.toLowerCase()) {
+          state.pickerFamilyId = fam.id;
+          state.pickerTier = ef.tier;
+          $('custom-model-input').value = '';
+          return;
+        }
+      }
+    }
+    // Check parenthesized display name via resolveModelBadge
+    const badge = resolveModelBadge(clean);
+    const matchFam = families.find((f) => f.id === badge.familyId);
+    if (matchFam) {
+      state.pickerFamilyId = matchFam.id;
+      const matchEf = matchFam.efforts.find((e) => e.label.toLowerCase() === String(badge.effortLabel || '').toLowerCase()) || matchFam.efforts[0];
+      state.pickerTier = matchEf.tier;
+      $('custom-model-input').value = '';
+      return;
+    }
+    if (clean) {
+      $('custom-model-input').value = clean;
+    }
+  }
+
+  function getSelectedModelIdFromPicker() {
+    const custom = $('custom-model-input').value.trim();
+    if (custom) return custom;
+    const families = getModelFamilies();
+    const fam = families.find((f) => f.id === state.pickerFamilyId) || families[0];
+    const ef = fam.efforts.find((e) => e.tier === state.pickerTier) || fam.efforts[0];
+    return ef.modelId;
+  }
+
+  function ensureOptionInNewChatSelect(modelId) {
+    const sel = $('new-chat-model');
+    if (!sel || !modelId) return;
+    const exists = [...sel.options].some((o) => o.value === modelId);
+    if (!exists) {
+      const b = resolveModelBadge(modelId);
+      const opt = document.createElement('option');
+      opt.value = modelId;
+      opt.textContent = b.effortLabel ? `${b.familyName} (${b.effortLabel})` : b.familyName;
+      sel.prepend(opt);
+    }
+    sel.value = modelId;
+  }
+
+  function renderModelModal() {
+    const families = getModelFamilies();
+    const fam = families.find((f) => f.id === state.pickerFamilyId) || families[0];
+    state.pickerFamilyId = fam.id;
+    if (!fam.efforts.some((e) => e.tier === state.pickerTier)) {
+      state.pickerTier = fam.defaultTier ?? fam.efforts[0].tier;
+    }
+
+    $('model-family-list').innerHTML = families
+      .map((f) => {
+        const sel = f.id === state.pickerFamilyId && !$('custom-model-input').value.trim();
+        return `<div class="mf-item ${sel ? 'selected' : ''}" data-fam-id="${escapeHtml(f.id)}">
+          <div class="mf-left">
+            <span class="cap-dot" style="background:${escapeHtml(f.color || '#3b82f6')};width:9px;height:9px"></span>
+            <div>
+              <div style="font-weight:600;font-size:13.5px">${escapeHtml(f.name)}</div>
+              <div class="mf-desc">${escapeHtml(f.description || '')}</div>
+            </div>
+          </div>
+          <span style="color:var(--accent);font-weight:700">${sel ? '✓' : ''}</span>
+        </div>`;
+      })
+      .join('');
+
+    const effWrap = $('effort-picker-wrap');
+    if (fam.efforts.length <= 1 && !fam.efforts[0].tier) {
+      effWrap.classList.add('hidden');
+    } else {
+      effWrap.classList.remove('hidden');
+      $('effort-seg-bar').innerHTML = fam.efforts
+        .map(
+          (ef) =>
+            `<button type="button" class="eff-btn ${ef.tier === state.pickerTier ? 'active' : ''}" data-eff-tier="${escapeHtml(ef.tier)}">${escapeHtml(ef.label)}</button>`
+        )
+        .join('');
+    }
+
+    const chosenId = getSelectedModelIdFromPicker();
+    const chosenBadge = resolveModelBadge(chosenId);
+    const chosenLabel = chosenBadge.effortLabel ? `${chosenBadge.familyName} (${chosenBadge.effortLabel})` : chosenBadge.familyName;
+    const isReadonly = state.policy.accessMode === 'readonly';
+
+    if (isReadonly) {
+      $('model-switch-hint').textContent = '当前处于电脑端设定的「只读观察模式」，无法远程切换模型。';
+    } else if (state.activeConvId) {
+      $('model-switch-hint').textContent = `当前选中：${chosenLabel}（${chosenId}）。点击「应用此模型」后，你发送下一条指令时将自动携当前对话上下文与产物切换到该模型；也可点击下方闪电按钮立即切换续聊。`;
+    } else {
+      $('model-switch-hint').textContent = `当前选中：${chosenLabel}（${chosenId}）。将作为新建对话的默认推理模型。`;
+    }
+
+    $('btn-apply-model').disabled = isReadonly;
+    $('btn-switch-now').classList.toggle('hidden', !state.activeConvId || isReadonly);
+    $('btn-cancel-switch').classList.toggle('hidden', !state.pendingSwitchModelId);
+  }
+
+  function openModelModal() {
+    const seed =
+      state.pendingSwitchModelId ||
+      state.telemetry?.model?.modelId ||
+      state.preferredNewModelId ||
+      'gemini-4-carbon-medium';
+    syncPickerFromModelId(seed);
+    renderModelModal();
+    $('model-modal').classList.remove('hidden');
+    if (!state.modelCatalog.length && state.wsConnected) {
+      refreshTelemetryAndQuota(false).then(() => renderModelModal());
     }
   }
 
@@ -1039,6 +1575,126 @@
     }
   });
 
+  // Capsule strip, Context/Quota monitor & Model switcher events
+  $('pill-model').addEventListener('click', openModelModal);
+  $('pill-context').addEventListener('click', openTelemetryModal);
+  $('pill-speed').addEventListener('click', openTelemetryModal);
+  $('btn-drawer-quota').addEventListener('click', openTelemetryModal);
+  $('btn-refresh-telemetry').addEventListener('click', () => refreshTelemetryAndQuota(true));
+
+  $('btn-trigger-compact').addEventListener('click', async () => {
+    if (!state.activeConvId) return;
+    if (!confirm('确定对当前会话执行 /compact 压缩上下文吗？')) return;
+    const btn = $('btn-trigger-compact');
+    btn.disabled = true;
+    try {
+      await rpcCall('session.compact', { conversationId: state.activeConvId });
+      $('telemetry-modal').classList.add('hidden');
+      state.entries.push({
+        stepIndex: Date.now(),
+        kind: 'user',
+        createdAt: new Date().toISOString(),
+        text: '/compact',
+      });
+      if (state.activeConv) state.activeConv.runState = 'RUN_STATE_RUNNING';
+      renderTopbar();
+      renderMessages();
+      scrollToBottom();
+      showToast('⤬ 已触发 /compact 上下文压缩');
+    } catch (err) {
+      showToast(`压缩失败: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('model-family-list').addEventListener('click', (e) => {
+    const item = e.target.closest('[data-fam-id]');
+    if (!item) return;
+    state.pickerFamilyId = item.getAttribute('data-fam-id');
+    $('custom-model-input').value = '';
+    const fam = getModelFamilies().find((f) => f.id === state.pickerFamilyId);
+    if (fam) state.pickerTier = fam.defaultTier ?? fam.efforts[0].tier;
+    renderModelModal();
+  });
+
+  $('effort-seg-bar').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-eff-tier]');
+    if (!btn) return;
+    state.pickerTier = btn.getAttribute('data-eff-tier') || '';
+    $('custom-model-input').value = '';
+    renderModelModal();
+  });
+
+  $('custom-model-input').addEventListener('input', () => renderModelModal());
+
+  $('btn-apply-model').addEventListener('click', () => {
+    const chosenId = getSelectedModelIdFromPicker();
+    if (!chosenId) return;
+    state.preferredNewModelId = chosenId;
+    try { localStorage.setItem('agy_preferred_model', chosenId); } catch {}
+    ensureOptionInNewChatSelect(chosenId);
+
+    const curModelId = state.telemetry?.model?.modelId || '';
+    const badge = resolveModelBadge(chosenId);
+    const label = badge.effortLabel ? `${badge.familyName} (${badge.effortLabel})` : badge.familyName;
+
+    if (state.activeConvId && chosenId.toLowerCase() !== curModelId.toLowerCase()) {
+      state.pendingSwitchModelId = chosenId;
+      showToast(`已就绪：发下一条消息将自动切至 ${label}`);
+    } else {
+      state.pendingSwitchModelId = '';
+      showToast(`已设为默认模型：${label}`);
+    }
+    renderCapsules();
+    $('model-modal').classList.add('hidden');
+  });
+
+  $('btn-switch-now').addEventListener('click', async () => {
+    if (!state.activeConvId) return;
+    const chosenId = getSelectedModelIdFromPicker();
+    if (!chosenId) return;
+    const draft = $('composer-input').value.trim();
+    const btn = $('btn-switch-now');
+    btn.disabled = true;
+    btn.textContent = '⚡ 正在携上下文切换...';
+    try {
+      state.preferredNewModelId = chosenId;
+      try { localStorage.setItem('agy_preferred_model', chosenId); } catch {}
+      ensureOptionInNewChatSelect(chosenId);
+
+      const swRes = await rpcCall('session.switchModel', {
+        conversationId: state.activeConvId,
+        model: chosenId,
+        prompt: draft,
+      });
+      state.pendingSwitchModelId = '';
+      if (draft) {
+        $('composer-input').value = '';
+        $('composer-input').style.height = 'auto';
+      }
+      $('model-modal').classList.add('hidden');
+      await refreshConversationList();
+      if (swRes.conversation?.id) {
+        await openConversation(swRes.conversation.id);
+      }
+      const badge = resolveModelBadge(chosenId);
+      showToast(`✅ 已切换至 ${badge.familyName}`);
+    } catch (err) {
+      showToast(`切换失败: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '⚡ 立即携当前上下文切到此模型续聊';
+    }
+  });
+
+  $('btn-cancel-switch').addEventListener('click', () => {
+    state.pendingSwitchModelId = '';
+    renderCapsules();
+    $('model-modal').classList.add('hidden');
+    showToast('已取消待切换状态');
+  });
+
   document.addEventListener('click', (e) => {
     const closeBtn = e.target.closest('[data-close-modal]');
     if (closeBtn) {
@@ -1055,6 +1711,7 @@
       connectWebSocket();
     } else {
       refreshConversationList().catch(() => {});
+      refreshTelemetryAndQuota(false).catch(() => {});
       if (state.activeConvId) {
         openConversation(state.activeConvId, { silentError: true }).catch(() => {});
       }

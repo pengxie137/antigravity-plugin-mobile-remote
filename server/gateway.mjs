@@ -724,7 +724,83 @@ export class MobileRemoteGateway {
           conversation: conv,
           ...transcript,
           artifacts,
+          telemetry: this.upstream.getConversationTelemetry(cid),
         };
+      }
+
+      case 'telemetry.get': {
+        const cid = String(params.conversationId || '');
+        if (cid) {
+          const conv = await this.upstream.getConversation(cid);
+          if (!this.pairing.isConversationVisible(conv)) {
+            const e = new Error('该对话未对移动设备开放');
+            e.code = 'forbidden';
+            throw e;
+          }
+        }
+        return this.upstream.getQuotaAndModels(cid);
+      }
+
+      case 'models.list': {
+        return this.upstream.getQuotaAndModels('').models;
+      }
+
+      case 'session.compact': {
+        if (!this.pairing.canWrite()) {
+          const e = new Error('当前处于只读观察模式，桌面端已禁止执行上下文压缩');
+          e.code = 'readonly';
+          throw e;
+        }
+        const cid = String(params.conversationId || '');
+        const conv = await this.upstream.getConversation(cid);
+        if (!this.pairing.isConversationVisible(conv)) {
+          const e = new Error('该对话未对移动设备开放');
+          e.code = 'forbidden';
+          throw e;
+        }
+        const res = await this.upstream.compactConversation(cid, params.instructions || '');
+        this.pairing.audit('session_compact', { deviceId, conversationId: cid });
+        setTimeout(() => this.transcriptHub.nudgeConversation(cid), 350).unref?.();
+        return res;
+      }
+
+      case 'session.switchModel': {
+        if (!this.pairing.canWrite()) {
+          const e = new Error('当前处于只读观察模式，桌面端已禁止切换模型');
+          e.code = 'readonly';
+          throw e;
+        }
+        const cid = String(params.conversationId || '');
+        if (cid) {
+          const conv = await this.upstream.getConversation(cid);
+          if (!this.pairing.isConversationVisible(conv)) {
+            const e = new Error('该对话未对移动设备开放');
+            e.code = 'forbidden';
+            throw e;
+          }
+        }
+        const res = await this.upstream.switchConversationModel({
+          conversationId: cid,
+          model: params.model || '',
+          prompt: params.prompt || '',
+          title: params.title || '',
+        });
+        if (res.conversation?.id && this.pairing.getPolicy().visibilityMode === 'allowlist') {
+          const cur = this.pairing.getPolicy();
+          this.pairing.updatePolicy({
+            allowedConversations: [...cur.allowedConversations, res.conversation.id],
+          });
+        }
+        this.pairing.audit('session_switch_model', {
+          deviceId,
+          fromConversationId: cid,
+          toConversationId: res.conversation?.id || '',
+          model: String(params.model || ''),
+        });
+        if (res.conversation?.id) {
+          this.transcriptHub.subscribe(res.conversation.id, ws, 0);
+        }
+        return res;
       }
 
       case 'session.subscribe': {

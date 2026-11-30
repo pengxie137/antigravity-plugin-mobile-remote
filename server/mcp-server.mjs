@@ -21,7 +21,7 @@ const __dirname = path.dirname(__filename);
 const GATEWAY_SCRIPT = path.join(__dirname, 'gateway.mjs');
 const DESKTOP_HTML_PATH = path.resolve(__dirname, '..', 'web', 'desktop-panel.html');
 const APP_URI = 'ui://mobile-remote/panel.html';
-const SERVER_INFO = { name: 'mobile-remote', version: '0.2.0' };
+const SERVER_INFO = { name: 'mobile-remote', version: '0.3.0' };
 
 const pluginDataArg = parseCliFlag(process.argv.slice(2), 'plugin-data');
 const STATE_DIR = ensurePrivateDir(resolveStateDir({ pluginDataArg }));

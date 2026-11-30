@@ -64,9 +64,10 @@
       <div id="conv-list" class="conv-list"></div>
 
       <div class="drawer-footer">
+        <button id="btn-drawer-quota" class="footer-chip">📊 配额</button>
         <button id="btn-toggle-notify" class="footer-chip">🔔 提醒: 关</button>
         <button id="btn-toggle-theme" class="footer-chip">🌓 主题</button>
-        <button id="btn-logout" class="footer-chip danger">断开配对</button>
+        <button id="btn-logout" class="footer-chip danger">断开</button>
       </div>
     </aside>
 
@@ -118,6 +119,29 @@
         <button id="btn-approve-plan" class="btn-approve">✅ 批准执行</button>
       </div>
 
+      <!-- Telemetry & Model Capsule Bar (Always visible, even in Read-Only mode) -->
+      <div id="capsule-strip" class="capsule-strip">
+        <button type="button" id="pill-model" class="agy-capsule model-capsule" aria-label="切换模型与思考档位">
+          <span id="pill-model-dot" class="cap-dot" style="background:#d97706"></span>
+          <span id="pill-model-name" class="cap-model-name">Gemini 4 Carbon</span>
+          <span id="pill-model-effort" class="cap-effort-badge">Medium</span>
+          <span class="cap-chev">⌄</span>
+        </button>
+
+        <button type="button" id="pill-context" class="agy-capsule ctx-capsule" aria-label="查看上下文与配额详情">
+          <svg class="ctx-ring-svg" viewBox="0 0 18 18" width="14" height="14">
+            <circle cx="9" cy="9" r="6.8" fill="none" stroke="rgba(148,163,184,0.28)" stroke-width="2.3"></circle>
+            <circle id="pill-ctx-arc" cx="9" cy="9" r="6.8" fill="none" stroke="#eab308" stroke-width="2.3" stroke-linecap="round" stroke-dasharray="0 43" transform="rotate(-90 9 9)"></circle>
+          </svg>
+          <span id="pill-ctx-text">-- / 512k</span>
+        </button>
+
+        <button type="button" id="pill-speed" class="agy-capsule speed-capsule hidden" aria-label="查看生成速度详情">
+          <span class="speed-dot"></span>
+          <span id="pill-speed-text">-- tok/s</span>
+        </button>
+      </div>
+
       <!-- Composer -->
       <footer id="composer-bar" class="composer-bar">
         <div class="quick-chips">
@@ -152,11 +176,21 @@
           <option value="">默认项目 (跟随最近活跃工作区)</option>
         </select>
 
-        <label class="field-label">模型档位</label>
+        <label class="field-label">推理模型与思考档位</label>
         <select id="new-chat-model" class="field-select">
-          <option value="pro">Pro (复杂编码与架构推理)</option>
-          <option value="flash" selected>Flash (高速均衡默认)</option>
-          <option value="flash_lite">Flash Lite (极速轻量任务)</option>
+          <option value="gemini-4-carbon-medium" selected>Gemini 4 Carbon (Medium)</option>
+          <option value="gemini-4-carbon-high">Gemini 4 Carbon (High)</option>
+          <option value="gemini-4-neon-medium">Gemini 4 Neon (Medium)</option>
+          <option value="gemini-4-neon-high">Gemini 4 Neon (High)</option>
+          <option value="gemini-4-neon-xhigh">Gemini 4 Neon (Extra)</option>
+          <option value="gemini-4-hydrogen-tiered-high">Gemini 4 Hydrogen (High)</option>
+          <option value="gemini-4-hydrogen-tiered-medium">Gemini 4 Hydrogen (Medium)</option>
+          <option value="gemini-pro-orchestrator">Orchestrator (Auto Planner + Executor)</option>
+          <option value="claude-opus-5-5-high">Claude Opus 5.5 (High)</option>
+          <option value="claude-opus-5-5-medium">Claude Opus 5.5 (Medium)</option>
+          <option value="claude-sonnet-5-5-high">Claude Sonnet 5.5 (High)</option>
+          <option value="pro">Pro (通用高阶档位)</option>
+          <option value="flash">Flash (通用高速档位)</option>
         </select>
 
         <label class="field-label">对话标题 (可选)</label>
@@ -198,6 +232,102 @@
         <button id="act-star" class="action-item">⭐ 切换星标</button>
         <button id="act-rename" class="action-item">✏️ 重命名标题</button>
         <button id="act-archive" class="action-item danger">📦 归档对话</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: Context & Antigravity Quota Monitor Sheet -->
+  <div id="telemetry-modal" class="sheet-modal hidden">
+    <div class="sheet-card telemetry-sheet-card">
+      <div class="sheet-head">
+        <h3>上下文与额度监控</h3>
+        <div style="display:flex;gap:4px">
+          <button id="btn-refresh-telemetry" class="icon-btn" title="刷新配额与上下文">↻</button>
+          <button class="icon-btn" data-close-modal="telemetry-modal">✕</button>
+        </div>
+      </div>
+      <div class="sheet-body telemetry-body">
+        <!-- Context Section -->
+        <section id="ctx-panel-card" class="mon-card">
+          <div class="mon-hdr">
+            <span class="mon-title">Context</span>
+            <span class="mon-summary"><strong id="ctx-used-pct" class="ctx-pct-val">0% used</strong> <span id="ctx-used-ratio" class="mon-dim">0 / 512k</span></span>
+          </div>
+          <div class="ctx-bar-track">
+            <div id="ctx-bar-cached" class="ctx-bar-seg cached" style="width:0%"></div>
+            <div id="ctx-bar-uncached" class="ctx-bar-seg uncached" style="width:0%"></div>
+          </div>
+          <div class="ctx-legend-list">
+            <div class="ctx-leg-row">
+              <span><i class="leg-sq cached"></i>Cached context</span>
+              <span><strong id="ctx-val-cached">0</strong> <em id="ctx-pct-cached">0%</em></span>
+            </div>
+            <div class="ctx-leg-row">
+              <span><i class="leg-sq uncached"></i>Uncached context</span>
+              <span><strong id="ctx-val-uncached">0</strong> <em id="ctx-pct-uncached">0%</em></span>
+            </div>
+            <div class="ctx-leg-row">
+              <span><i class="leg-sq free"></i>Free space</span>
+              <span><strong id="ctx-val-free">512k</strong> <em id="ctx-pct-free">100%</em></span>
+            </div>
+          </div>
+          <div class="ctx-divider"></div>
+          <div class="ctx-stat-row">
+            <span class="mon-dim">Prompt cache</span>
+            <span><strong id="ctx-cache-hit" style="color:#38bdf8">0%</strong> · <span id="ctx-cache-avg" class="mon-dim">avg 0%</span></span>
+          </div>
+          <div class="ctx-stat-row">
+            <span class="mon-dim">Output split</span>
+            <strong id="ctx-out-split">Think 0 · Resp 0</strong>
+          </div>
+          <div class="ctx-footer-row">
+            <span id="ctx-turns-calls" class="mon-dim">0 turns · 0 calls</span>
+            <button type="button" id="btn-trigger-compact" class="btn-compact-gold">⤬ Compact</button>
+          </div>
+        </section>
+
+        <!-- Antigravity Quota Section -->
+        <section class="mon-card">
+          <div class="mon-hdr">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="mon-title">Antigravity</span>
+              <span id="quota-tier-badge" class="plan-tier-pill">Plan</span>
+            </div>
+            <span id="quota-updated-time" class="mon-dim" style="font-size:11px"></span>
+          </div>
+          <div id="quota-pools-container" class="quota-pools"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 5: Model & Thinking Effort Switcher Sheet -->
+  <div id="model-modal" class="sheet-modal hidden">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <h3>切换模型与思考档位</h3>
+        <button class="icon-btn" data-close-modal="model-modal">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div id="model-family-list" class="model-family-list"></div>
+
+        <div id="effort-picker-wrap" class="effort-picker-wrap">
+          <div class="field-label" style="margin-bottom:6px">思考深度档位 (Reasoning Effort)</div>
+          <div id="effort-seg-bar" class="effort-seg-bar"></div>
+        </div>
+
+        <details style="margin-top:4px">
+          <summary style="font-size:12px;color:var(--text-muted);cursor:pointer">输入自定义模型 ID (高级)</summary>
+          <input id="custom-model-input" type="text" class="field-input" style="margin-top:6px" placeholder="例如 gemini-4-carbon-high">
+        </details>
+
+        <div id="model-switch-hint" class="model-switch-hint"></div>
+
+        <div class="model-modal-actions">
+          <button type="button" id="btn-apply-model" class="btn-primary btn-block">✓ 应用此模型</button>
+          <button type="button" id="btn-switch-now" class="btn-ghost btn-block">⚡ 立即携当前上下文切到此模型续聊</button>
+          <button type="button" id="btn-cancel-switch" class="btn-ghost btn-block hidden" style="color:var(--warning)">取消待切换状态</button>
+        </div>
       </div>
     </div>
   </div>

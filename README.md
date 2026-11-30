@@ -15,6 +15,8 @@
 | **多模公网穿透与自愈** | `remote_tunnel` | 支持免账号 **Cloudflare Quick Tunnel**（自动下载跨平台 `cloudflared` 并强制 HTTP/2 穿透防 UDP 阻断）、**Cloudflare Named Tunnel**（固定域名跨重启免重配）及自定义公网反代地址；内置 60s 公网健康看门狗与崩溃孤儿进程回收 |
 | **设备管理与一键断流** | `remote_devices` | 磁盘仅保存 `SHA-256(deviceToken)` 哈希（绝无明文落盘）；自动识别手机机型与浏览器，支持重命名、单设备踢出与一键全停（毫秒级断开活动 WebSocket） |
 | **交互权限与可见范围** | `remote_policy` | 支持 **完整交互模式** 与 **只读观察模式** 一键切换；支持将可见范围收窄至指定工作区项目或会话白名单 |
+| **上下文与双池配额监控** | 手机端底部胶囊栏 / `telemetry.get` & `session.compact` | 实时解析本机只读会话库与配额快照：底部常驻展示 **当前模型+思考档位**、**上下文环形占用 (`374.9k / 512k`)** 与 **吞吐率 (`tok/s · TTFT`)**；点开查看 **Cached / Uncached / Free** 分段占比、Prompt Cache 命中率、Think/Resp 输出拆分、**一键 `⤬ Compact` 压缩上下文**，以及 **Gemini & Claude/GPT 5h / Weekly** 20 格配额条与时间进度锚点 |
+| **手机端换模型与思考档位** | 手机端模型胶囊 / `session.switchModel` | 支持随时选择 **Gemini 4 Carbon / Neon / Hydrogen、Orchestrator、Claude Opus 5.5 / Sonnet 5.5** 及 **Low / Medium / High / Extra** 思考深度档位：既可用于新建对话，也可在现有会话中**一键携当前对话链接、近期摘要与关联产物无缝切换模型续聊** |
 | **竖屏触控伴侣端 PWA** | `/m`（支持添加到主屏幕全屏运行） | 专为 iOS Safari / Android Chrome 打磨：边缘右滑呼出会话抽屉、锁屏唤醒秒重连、思考链折叠卡、`update_steps` 实时进度清单、工具输出查看、工作区源码安全预览、Artifact 阅读与 `/plan` 一键批准 |
 
 ---
