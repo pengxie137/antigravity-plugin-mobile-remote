@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mobile Remote</title>
+  <style>
+    :root {
+      --bg-primary: var(--color-background-primary, #0f172a);
+      --bg-secondary: var(--color-background-secondary, #1e293b);
+      --bg-tertiary: var(--color-background-tertiary, #273549);
+      --text-primary: var(--color-text-primary, #f1f5f9);
+      --text-secondary: var(--color-text-secondary, #94a3b8);
+      --border-primary: var(--color-border-primary, rgba(148, 163, 184, 0.2));
+      --accent: #3b82f6;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --radius: 12px;
+    }
+    [data-theme="light"] {
+      --bg-primary: var(--color-background-primary, #ffffff);
+      --bg-secondary: var(--color-background-secondary, #f8fafc);
+      --bg-tertiary: var(--color-background-tertiary, #f1f5f9);
+      --text-primary: var(--color-text-primary, #0f172a);
+      --text-secondary: var(--color-text-secondary, #475569);
+      --border-primary: var(--color-border-primary, rgba(15, 23, 42, 0.12));
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 560px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-primary);
+      border-radius: var(--radius);
+      padding: 14px;
+    }
+    .head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .title {
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--bg-tertiary);
+      color: var(--text-secondary);
+    }
+    .badge.ok { background: rgba(16, 185, 129, 0.16); color: var(--success); }
+    .badge.warn { background: rgba(245, 158, 11, 0.16); color: var(--warning); }
+    .qr-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 14px;
+      align-items: center;
+    }
+    @media (max-width: 430px) {
+      .qr-grid { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+    }
+    .qr-box {
+      width: 176px;
+      height: 176px;
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 8px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--border-primary);
+    }
+    .qr-box svg { width: 100%; height: 100%; }
+    .pin-label { font-size: 11.5px; color: var(--text-secondary); }
+    .pin-code {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: 5px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      margin: 2px 0 6px;
+    }
+    .url-line {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      word-break: break-all;
+      background: var(--bg-tertiary);
+      padding: 6px 8px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    button, select, input {
+      font-family: inherit;
+      font-size: 12.5px;
+    }
+    .btn {
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .btn:hover { opacity: 0.92; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.danger { color: var(--danger); border-color: rgba(239, 68, 68, 0.35); }
+    .btn:disabled { opacity: 0.5; cursor: default; }
+    .field-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    .input, .select {
+      flex: 1;
+      min-width: 140px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+      outline: none;
+    }
+    .tabs {
+      display: flex;
+      gap: 5px;
+      margin-bottom: 8px;
+    }
+    .tab {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-primary);
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .tab.active {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .dev-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .dev-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--bg-tertiary);
+    }
+    .dev-meta { font-size: 11.5px; color: var(--text-secondary); }
+    .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-right: 5px;
+      background: var(--text-secondary);
+    }
+    .dot.on { background: var(--success); }
+    .hint { font-size: 11.5px; color: var(--text-secondary); margin-top: 6px; }
+    .err-text { font-size: 12px; color: var(--danger); margin-top: 6px; }
+    .toast {
+      position: fixed;
+      bottom: 12px;
+      right: 12px;
+      background: #0f172a;
+      color: #fff;
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 12px;
+      border: 1px solid var(--border-primary);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="root">
+    <!-- Card 1: QR & PIN Pairing -->
+    <section class="card">
+      <div class="head-row">
+        <div class="title">📱 手机扫码配对</div>
+        <span id="phase-badge" class="badge">正在加载...</span>
+      </div>
+      <div class="qr-grid">
+        <div id="qr-box" class="qr-box">
+          <span style="color:#64748b;font-size:12px">正在生成二维码...</span>
+        </div>
+        <div>
+          <div class="pin-label">6 位数字配对码 <span id="ttl-text"></span></div>
+          <div id="pin-code" class="pin-code">------</div>
+          <div id="pair-url" class="url-line">正在获取访问地址...</div>
+          <div class="btn-row">
+            <button id="btn-refresh-qr" class="btn primary">🔄 刷新配对码</button>
+            <button id="btn-copy-link" class="btn">📋 复制链接</button>
+            <button id="btn-open-preview" class="btn">🌐 浏览器预览</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Card 2: LAN & Public Tunnel -->
+    <section class="card">
+      <div class="head-row">
+        <div class="title">🌐 网络与公网穿透</div>
+        <span id="tunnel-badge" class="badge">仅局域网</span>
+      </div>
+
+      <div class="field-row" style="margin-top:0;margin-bottom:10px">
+        <select id="bind-mode" class="select" style="max-width:170px">
+          <option value="lan">局域网直连 (0.0.0.0)</option>
+          <option value="loopback">仅回环/隧道 (127.0.0.1)</option>
+        </select>
+        <select id="lan-ip-select" class="select"></select>
+      </div>
+
+      <div class="tabs" id="tunnel-tabs">
+        <button class="tab active" data-tmode="quick">一键快速隧道 (免账号)</button>
+        <button class="tab" data-tmode="named">Cloudflare 固定域名</button>
+        <button class="tab" data-tmode="custom">自定义公网 URL</button>
+      </div>
+
+      <div id="tunnel-form-named" class="hidden">
+        <div class="field-row">
+          <input id="cf-token" type="password" class="input" placeholder="粘贴 Cloudflare Tunnel Token">
+        </div>
+        <div class="field-row">
+          <input id="cf-public-url" type="text" class="input" placeholder="固定域名 (如 https://agy.example.com)">
+        </div>
+      </div>
+
+      <div id="tunnel-form-custom" class="hidden">
+        <div class="field-row">
+          <input id="custom-public-url" type="text" class="input" placeholder="自定义反代/frp 地址 (如 https://remote.example.com)">
+        </div>
+      </div>
+
+      <div class="field-row">
+        <button id="btn-tunnel-start" class="btn primary">🚀 开启公网隧道</button>
+        <button id="btn-tunnel-stop" class="btn danger hidden">⏹ 关闭隧道</button>
+        <span id="tunnel-url-display" class="hint" style="margin:0"></span>
+      </div>
+      <div id="tunnel-err" class="err-text hidden"></div>
+    </section>
+
+    <!-- Card 3: Paired Devices -->
+    <section class="card">
+      <div class="head-row">
+        <div class="title">🔐 已配对设备 (<span id="dev-count">0</span>)</div>
+        <button id="btn-stop-all" class="btn danger">⛔ 一键全停</button>
+      </div>
+      <div id="dev-list" class="dev-list">
+        <div class="hint">尚无已配对手机，使用手机扫码或输入上方 6 位数字即可连接。</div>
+      </div>
+    </section>
+
+    <!-- Card 4: Access & Visibility Policy -->
+    <section class="card">
+      <div class="head-row">
+        <div class="title">🛡️ 远程权限与可见范围</div>
+        <span id="ls-badge" class="badge">LS 检测中</span>
+      </div>
+      <div class="field-row" style="margin-top:0">
+        <select id="access-mode" class="select">
+          <option value="interactive">完整交互 (可发指令 / 新建对话 / 审批计划)</option>
+          <option value="readonly">只读观察 (仅实时观看会话与文档)</option>
+        </select>
+        <select id="vis-mode" class="select">
+          <option value="all">全部对话可见</option>
+          <option value="allowlist">仅白名单项目可见</option>
+        </select>
+      </div>
+      <div id="allowlist-projects" class="field-row hidden"></div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    // Lightweight SEP-1865 MCP Apps JSON-RPC 2.0 PostMessage Client
+    let nextId = 1;
+    const pending = new Map();
+    let currentStatus = null;
+    let selectedTunnelTab = 'quick';
+
+    function sendPostMessage(payload) {
+      window.parent.postMessage(payload, '*');
+    }
+
+    function sendRequest(method, params) {
+      return new Promise((resolve, reject) => {
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error('Host RPC timeout: ' + method));
+        }, 30000);
+        pending.set(id, {
+          resolve: (res) => { clearTimeout(timer); resolve(res); },
+          reject: (err) => { clearTimeout(timer); reject(err); },
+        });
+        sendPostMessage({ jsonrpc: '2.0', id, method, params });
+      });
+    }
+
+    function callServerTool(name, args) {
+      return sendRequest('tools/call', { name, arguments: args || {} }).then((res) => {
+        if (res && res.structuredContent) {
+          renderStatus(res.structuredContent);
+        }
+        return res;
+      });
+    }
+
+    function applyHostContext(ctx) {
+      if (!ctx) return;
+      if (ctx.theme === 'light' || ctx.theme === 'dark') {
+        document.documentElement.setAttribute('data-theme', ctx.theme);
+      }
+      const vars = ctx.styles && ctx.styles.variables;
+      if (vars && typeof vars === 'object') {
+        for (const [k, v] of Object.entries(vars)) {
+          if (typeof v === 'string' && k.startsWith('--')) {
+            document.documentElement.style.setProperty(k, v);
+          }
+        }
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent) return;
+      const msg = event.data;
+      if (!msg || msg.jsonrpc !== '2.0') return;
+
+      if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
+        const entry = pending.get(msg.id);
+        if (!entry) return;
+        pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || 'RPC Error'));
+        else entry.resolve(msg.result);
+        return;
+      }
+
+      if (msg.method === 'ping') {
+        sendPostMessage({ jsonrpc: '2.0', id: msg.id, result: {} });
+      } else if (msg.method === 'ui/resource-teardown') {
+        sendPostMessage({ jsonrpc: '2.0', id: msg.id, result: {} });
+      } else if (msg.method === 'ui/notifications/tool-result') {
+        if (msg.params && msg.params.structuredContent) {
+          renderStatus(msg.params.structuredContent);
+        }
+      } else if (msg.method === 'ui/notifications/host-context-changed') {
+        applyHostContext(msg.params);
+      }
+    });
+
+    const $ = (id) => document.getElementById(id);
+    let toastTimer = null;
+    function toast(text) {
+      const el = $('toast');
+      el.textContent = text;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2200);
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderStatus(st) {
+      if (!st || !st.network) return;
+      currentStatus = st;
+      const net = st.network;
+      const tun = st.tunnel || {};
+      const devs = st.devices || [];
+      const pol = st.policy || {};
+      const up = st.upstream || {};
+
+      const onlineCount = devs.filter((d) => d.online).length;
+      const phaseBadge = $('phase-badge');
+      if (onlineCount > 0) {
+        phaseBadge.textContent = `● ${onlineCount} 台手机在线`;
+        phaseBadge.className = 'badge ok';
+      } else if (net.offer) {
+        phaseBadge.textContent = '等待手机扫码';
+        phaseBadge.className = 'badge warn';
+      } else {
+        phaseBadge.textContent = '配对码已停止';
+        phaseBadge.className = 'badge';
+      }
+
+      if (net.qrSvg) {
+        $('qr-box').innerHTML = net.qrSvg;
+      } else {
+        $('qr-box').innerHTML = '<span style="color:#64748b;font-size:12px">点击「刷新配对码」生成</span>';
+      }
+
+      $('pin-code').textContent = net.offer ? net.offer.pin : '------';
+      $('pair-url').textContent = net.pairUrl || net.lanUrl || net.loopbackUrl || '未绑定';
+
+      $('bind-mode').value = net.bindMode || 'lan';
+      const cands = net.lanCandidates || [];
+      $('lan-ip-select').innerHTML = cands.length
+        ? cands
+            .map(
+              (c) =>
+                `<option value="${escapeHtml(c.address)}" ${c.address === net.selectedLanIp ? 'selected' : ''}>${escapeHtml(c.address)} (${escapeHtml(c.kind === 'tailscale' ? 'Tailscale' : c.interface)})</option>`
+            )
+            .join('')
+        : '<option value="">未检测到局域网 IPv4</option>';
+
+      // Tunnel
+      const tunBadge = $('tunnel-badge');
+      if (tun.phase === 'running' && tun.publicUrl) {
+        tunBadge.textContent = `公网已通 (${tun.mode})`;
+        tunBadge.className = 'badge ok';
+        $('btn-tunnel-stop').classList.remove('hidden');
+        $('tunnel-url-display').textContent = tun.publicUrl + '/m';
+      } else if (tun.phase === 'starting') {
+        tunBadge.textContent = '正在连接边缘节点...';
+        tunBadge.className = 'badge warn';
+        $('btn-tunnel-stop').classList.remove('hidden');
+        $('tunnel-url-display').textContent = '';
+      } else {
+        tunBadge.textContent = net.bindMode === 'lan' ? '局域网模式' : '仅回环';
+        tunBadge.className = 'badge';
+        $('btn-tunnel-stop').classList.add('hidden');
+        $('tunnel-url-display').textContent = '';
+      }
+      $('tunnel-err').textContent = tun.error || '';
+      $('tunnel-err').classList.toggle('hidden', !tun.error);
+
+      // Devices
+      $('dev-count').textContent = String(devs.length);
+      if (!devs.length) {
+        $('dev-list').innerHTML = '<div class="hint">尚无已配对手机，扫码或打开上方链接输入 6 位码即可配对。</div>';
+      } else {
+        $('dev-list').innerHTML = devs
+          .map(
+            (d) => `<div class="dev-item">
+              <div>
+                <div><span class="dot ${d.online ? 'on' : ''}"></span><strong>${escapeHtml(d.displayName)}</strong></div>
+                <div class="dev-meta">${d.online ? '实时在线' : '离线'} · ID ${escapeHtml(d.id.slice(0, 6))}</div>
+              </div>
+              <div class="btn-row">
+                <button class="btn" data-rename-id="${escapeHtml(d.id)}" data-cur-name="${escapeHtml(d.displayName)}">改名</button>
+                <button class="btn danger" data-revoke-id="${escapeHtml(d.id)}">踢出</button>
+              </div>
+            </div>`
+          )
+          .join('');
+      }
+
+      // Policy & LS
+      $('access-mode').value = pol.accessMode || 'interactive';
+      $('vis-mode').value = pol.visibilityMode || 'all';
+      const lsBadge = $('ls-badge');
+      lsBadge.textContent = up.lsConnected ? 'LS 已连接' : '离线回退模式';
+      lsBadge.className = up.lsConnected ? 'badge ok' : 'badge warn';
+
+      const projs = up.projects || [];
+      const allowBox = $('allowlist-projects');
+      allowBox.classList.toggle('hidden', pol.visibilityMode !== 'allowlist');
+      if (pol.visibilityMode === 'allowlist') {
+        const allowedSet = new Set(pol.allowedProjects || []);
+        allowBox.innerHTML = projs.length
+          ? projs
+              .map(
+                (p) =>
+                  `<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px"><input type="checkbox" data-allow-pid="${escapeHtml(p.projectId)}" ${allowedSet.has(p.projectId) ? 'checked' : ''}>${escapeHtml(p.name)}</label>`
+              )
+              .join('')
+          : '<span class="hint">尚无已登记项目</span>';
+      }
+
+      reportHeight();
+    }
+
+    function updateCountdown() {
+      const offer = currentStatus && currentStatus.network && currentStatus.network.offer;
+      if (!offer) {
+        $('ttl-text').textContent = '';
+        return;
+      }
+      const sec = Math.max(0, Math.floor((offer.expiresAt - Date.now()) / 1000));
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      $('ttl-text').textContent = sec > 0 ? `(有效 ${m}:${s})` : '(已过期)';
+    }
+    setInterval(updateCountdown, 1000);
+
+    function reportHeight() {
+      const h = Math.ceil(document.documentElement.scrollHeight);
+      sendPostMessage({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: h } });
+    }
+
+    // Wire UI Controls
+    $('btn-refresh-qr').addEventListener('click', () => {
+      callServerTool('remote_pair_offer', {}).then(() => toast('已生成新配对码'));
+    });
+
+    $('btn-copy-link').addEventListener('click', () => {
+      const link = currentStatus?.network?.pairUrl || currentStatus?.network?.lanUrl || '';
+      if (!link) return toast('请先刷新生成配对码');
+      navigator.clipboard?.writeText(link).then(() => toast('配对链接已复制'));
+    });
+
+    $('btn-open-preview').addEventListener('click', () => {
+      const url = currentStatus?.network?.pairUrl || currentStatus?.network?.loopbackUrl || '';
+      if (!url) return;
+      sendRequest('ui/open-link', { url }).catch(() => {});
+    });
+
+    $('bind-mode').addEventListener('change', (e) => {
+      callServerTool('app_poll_status', { bindMode: e.target.value }).then(() => toast('网络监听已更新'));
+    });
+
+    $('lan-ip-select').addEventListener('change', (e) => {
+      callServerTool('remote_pair_offer', { preferredLanIp: e.target.value }).then(() => toast('已切换网卡地址'));
+    });
+
+    $('tunnel-tabs').addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-tmode]');
+      if (!tab) return;
+      selectedTunnelTab = tab.getAttribute('data-tmode');
+      for (const el of document.querySelectorAll('#tunnel-tabs .tab')) {
+        el.classList.toggle('active', el === tab);
+      }
+      $('tunnel-form-named').classList.toggle('hidden', selectedTunnelTab !== 'named');
+      $('tunnel-form-custom').classList.toggle('hidden', selectedTunnelTab !== 'custom');
+      reportHeight();
+    });
+
+    $('btn-tunnel-start').addEventListener('click', () => {
+      const btn = $('btn-tunnel-start');
+      btn.disabled = true;
+      btn.textContent = '正在启动隧道...';
+      const args = { action: 'start', mode: selectedTunnelTab };
+      if (selectedTunnelTab === 'named') {
+        args.token = $('cf-token').value.trim();
+        args.publicUrl = $('cf-public-url').value.trim();
+      } else if (selectedTunnelTab === 'custom') {
+        args.publicUrl = $('custom-public-url').value.trim();
+      }
+      callServerTool('remote_tunnel', args)
+        .then(() => toast('公网隧道已更新'))
+        .catch((err) => toast(err.message))
+        .finally(() => {
+          btn.disabled = false;
+          btn.textContent = '🚀 开启公网隧道';
+        });
+    });
+
+    $('btn-tunnel-stop').addEventListener('click', () => {
+      callServerTool('remote_tunnel', { action: 'stop' }).then(() => toast('已关闭隧道'));
+    });
+
+    $('btn-stop-all').addEventListener('click', () => {
+      callServerTool('remote_devices', { action: 'stop_all' }).then(() => toast('已切断所有设备并作废配对码'));
+    });
+
+    $('dev-list').addEventListener('click', (e) => {
+      const rev = e.target.closest('[data-revoke-id]');
+      if (rev) {
+        callServerTool('remote_devices', {
+          action: 'revoke',
+          deviceId: rev.getAttribute('data-revoke-id'),
+        }).then(() => toast('设备已踢出'));
+        return;
+      }
+      const ren = e.target.closest('[data-rename-id]');
+      if (ren) {
+        const next = prompt('修改设备备注名：', ren.getAttribute('data-cur-name') || '');
+        if (next !== null) {
+          callServerTool('remote_devices', {
+            action: 'rename',
+            deviceId: ren.getAttribute('data-rename-id'),
+            name: next.trim(),
+          }).then(() => toast('名称已保存'));
+        }
+      }
+    });
+
+    $('access-mode').addEventListener('change', (e) => {
+      callServerTool('remote_policy', { accessMode: e.target.value }).then(() => toast('交互权限已更新'));
+    });
+
+    $('vis-mode').addEventListener('change', (e) => {
+      callServerTool('remote_policy', { visibilityMode: e.target.value }).then(() => toast('可见性策略已更新'));
+    });
+
+    $('allowlist-projects').addEventListener('change', () => {
+      const checked = [...document.querySelectorAll('[data-allow-pid]:checked')].map((el) =>
+        el.getAttribute('data-allow-pid')
+      );
+      callServerTool('remote_policy', { allowedProjects: checked }).then(() => toast('白名单已保存'));
+    });
+
+    // Boot MCP App Handshake
+    sendRequest('ui/initialize', {
+      appInfo: { name: 'Mobile Remote', version: '0.2.0' },
+      appCapabilities: {},
+      protocolVersion: '2026-01-26',
+    })
+      .then((initRes) => {
+        applyHostContext(initRes && initRes.hostContext);
+        sendPostMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
+        setTimeout(() => {
+          if (!currentStatus) {
+            callServerTool('open_mobile_remote', {}).catch(() => {});
+          }
+        }, 300);
+        setInterval(() => {
+          callServerTool('app_poll_status', {}).catch(() => {});
+        }, 4000);
+      })
+      .catch(() => {});
+  })();
+  </script>
+</body>
+</html>

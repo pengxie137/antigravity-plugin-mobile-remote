@@ -1,0 +1,19 @@
+{
+  "name": "Antigravity Mobile Remote",
+  "short_name": "AGY Remote",
+  "description": "Google Antigravity 手机远程控制与实时会话伴侣端",
+  "start_url": "/m",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/m/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

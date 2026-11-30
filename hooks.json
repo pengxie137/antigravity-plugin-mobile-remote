@@ -1,0 +1,25 @@
+{
+  "mobile-remote-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/sync-env.mjs --event=SessionStart",
+        "timeout": 4
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/sync-env.mjs --event=PreInvocation",
+        "timeout": 4
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/sync-env.mjs --event=Stop",
+        "timeout": 4
+      }
+    ]
+  }
+}

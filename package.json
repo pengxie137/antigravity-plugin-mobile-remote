@@ -1,0 +1,51 @@
+{
+  "name": "antigravity-plugin-mobile-remote",
+  "version": "0.2.0",
+  "description": "Zero-dependency scan-to-pair mobile remote access plugin for Google Antigravity: dual-plane LAN & Cloudflare Tunnel gateway, native MCP App desktop QR panel, and touch-first mobile PWA companion.",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "author": "pengxie137",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pengxie137/antigravity-plugin-mobile-remote.git"
+  },
+  "homepage": "https://github.com/pengxie137/antigravity-plugin-mobile-remote#readme",
+  "bugs": {
+    "url": "https://github.com/pengxie137/antigravity-plugin-mobile-remote/issues"
+  },
+  "keywords": [
+    "google-antigravity",
+    "antigravity-plugin",
+    "mcp-app",
+    "mobile-remote",
+    "remote-control",
+    "cloudflare-tunnel",
+    "pwa"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "files": [
+    "plugin.json",
+    "mcp_config.json",
+    "hooks.json",
+    "hooks/",
+    "assets/",
+    "rules/",
+    "server/",
+    "web/",
+    "skills/",
+    "scripts/install.mjs",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "audit:privacy": "node scripts/privacy-audit.mjs",
+    "install:plugin": "node scripts/install.mjs",
+    "uninstall:plugin": "node scripts/install.mjs --uninstall",
+    "start:gateway": "node server/gateway.mjs"
+  }
+}

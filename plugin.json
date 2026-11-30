@@ -1,0 +1,21 @@
+{
+  "name": "mobile-remote",
+  "displayName": "Mobile Remote (手机远程访问)",
+  "description": "Scan-to-pair mobile remote access for Google Antigravity: pair phones over Wi-Fi LAN, Tailscale, or Cloudflare Quick/Named Tunnels via QR code or 6-digit PIN to stream live conversations, review artifacts & plans, send messages, and start tasks.",
+  "version": "0.2.0",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "pengxie137",
+    "url": "https://github.com/pengxie137"
+  },
+  "homepage": "https://github.com/pengxie137/antigravity-plugin-mobile-remote",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pengxie137/antigravity-plugin-mobile-remote"
+  },
+  "suggestedPrompts": [
+    "打开手机远程访问面板并生成配对二维码",
+    "开启手机远程公网隧道并查看当前已配对设备",
+    "查看手机远程访问连接状态与局域网地址"
+  ]
+}

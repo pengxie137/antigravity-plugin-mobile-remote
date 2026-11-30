@@ -1,0 +1,12 @@
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+*.bak*
+*.local.json
+.env
+.env.*
+coverage/
+tmp/
+.tmp/
+bin/cloudflared*

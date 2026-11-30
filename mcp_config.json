@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "remote": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/mcp-server.mjs",
+        "--plugin-data=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

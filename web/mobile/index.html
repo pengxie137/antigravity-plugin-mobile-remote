@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0b1120">
+  <title>Antigravity Mobile</title>
+  <link rel="manifest" href="/m/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/m/logo.svg">
+  <link rel="apple-touch-icon" href="/m/logo.svg">
+  <link rel="stylesheet" href="/m/styles.css">
+</head>
+<body>
+  <!-- View 1: Pairing Gate -->
+  <main id="pair-view" class="pair-view hidden">
+    <div class="pair-card">
+      <img src="/m/logo.svg" alt="Logo" class="pair-logo">
+      <h1>连接 Antigravity</h1>
+      <p class="pair-sub">在电脑端打开 <strong>手机远程 (Mobile Remote)</strong> 面板，直接扫码或输入面板上的 6 位数字配对码</p>
+      <form id="pin-form" autocomplete="off">
+        <input
+          id="pin-input"
+          class="pin-input"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="6"
+          placeholder="000000"
+          aria-label="6位数字配对码"
+        >
+        <div id="pair-error" class="pair-error hidden"></div>
+        <button id="pin-submit" type="submit" class="btn-primary btn-block">立即配对连接</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- View 2: Main Mobile Workspace -->
+  <div id="app-view" class="app-shell hidden">
+    <!-- Backdrop & Slide-over Sidebar Drawer -->
+    <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+    <aside id="sidebar-drawer" class="sidebar-drawer" aria-label="会话列表">
+      <div class="drawer-header">
+        <div class="brand-row">
+          <img src="/m/logo.svg" alt="" class="brand-icon">
+          <div>
+            <div class="brand-title">Antigravity</div>
+            <div id="conn-badge" class="conn-badge">● 实时连接</div>
+          </div>
+        </div>
+        <button id="btn-close-drawer" class="icon-btn" aria-label="收起侧栏">✕</button>
+      </div>
+
+      <div class="drawer-actions">
+        <button id="btn-new-chat" class="btn-primary btn-block">＋ 新建 Agent 对话</button>
+        <div class="search-row">
+          <input id="conv-search" type="search" class="search-input" placeholder="搜索对话标题或项目...">
+          <button id="btn-refresh-list" class="icon-btn" title="刷新列表">↻</button>
+        </div>
+        <div id="project-pills" class="project-pills"></div>
+      </div>
+
+      <div id="conv-list" class="conv-list"></div>
+
+      <div class="drawer-footer">
+        <button id="btn-toggle-notify" class="footer-chip">🔔 提醒: 关</button>
+        <button id="btn-toggle-theme" class="footer-chip">🌓 主题</button>
+        <button id="btn-logout" class="footer-chip danger">断开配对</button>
+      </div>
+    </aside>
+
+    <!-- Chat Main Column -->
+    <section class="chat-main">
+      <header class="topbar">
+        <button id="btn-open-drawer" class="icon-btn" aria-label="打开会话菜单">☰</button>
+        <div class="topbar-titles" id="topbar-title-area">
+          <div id="active-conv-title" class="topbar-title">选择或新建对话</div>
+          <div id="active-conv-sub" class="topbar-sub">左滑/点左上角切换会话</div>
+        </div>
+        <div class="topbar-right">
+          <span id="run-state-pill" class="state-pill idle">空闲</span>
+          <button id="btn-open-artifacts" class="artifact-btn hidden" aria-label="查看文档与产物">
+            📄 <span id="artifact-count">0</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="readonly-banner" class="notice-banner warning hidden">
+        🔒 电脑端当前已设为「只读观察模式」，手机端仅可实时查看会话与文档
+      </div>
+
+      <div id="messages-scroller" class="messages-scroller">
+        <div id="load-more-wrap" class="load-more-wrap hidden">
+          <button id="btn-load-more" class="btn-ghost">↑ 加载更早步骤</button>
+        </div>
+        <div id="messages-list" class="messages-list">
+          <div class="empty-hero">
+            <img src="/m/logo.svg" alt="" class="empty-logo">
+            <h2>Antigravity 移动工作台</h2>
+            <p>随时随地查看 AI 思考链、命令执行与代码改动，审阅计划文档并下发新指令。</p>
+            <button id="btn-empty-new" class="btn-primary">＋ 发起新任务</button>
+          </div>
+        </div>
+      </div>
+
+      <button id="btn-scroll-bottom" class="scroll-bottom-fab hidden" aria-label="回到底部">↓ 最新</button>
+
+      <!-- Floating Plan / Artifact Quick Bar -->
+      <div id="plan-quick-bar" class="plan-quick-bar hidden">
+        <div class="plan-bar-info" id="btn-preview-plan">
+          <span class="plan-icon">📋</span>
+          <div class="plan-bar-text">
+            <strong id="plan-bar-name">implementation_plan.md</strong>
+            <span>点此审阅实施计划全文</span>
+          </div>
+        </div>
+        <button id="btn-approve-plan" class="btn-approve">✅ 批准执行</button>
+      </div>
+
+      <!-- Composer -->
+      <footer id="composer-bar" class="composer-bar">
+        <div class="quick-chips">
+          <button type="button" class="cmd-chip" data-insert="/plan ">/plan 规划</button>
+          <button type="button" class="cmd-chip" data-insert="/boost ">/boost 深度</button>
+          <button type="button" class="cmd-chip" data-insert="/compact">/compact 压缩</button>
+          <button type="button" class="cmd-chip" data-send="请继续执行剩余步骤并汇报验证结果。">▶ 继续执行</button>
+        </div>
+        <div class="composer-row">
+          <textarea
+            id="composer-input"
+            class="composer-input"
+            rows="1"
+            placeholder="向 Antigravity 发送指令... (回车换行)"
+          ></textarea>
+          <button id="btn-send" class="send-btn" aria-label="发送">➤</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- Modal 1: New Conversation Sheet -->
+  <div id="new-chat-modal" class="sheet-modal hidden">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <h3>新建 Agent 对话</h3>
+        <button class="icon-btn" data-close-modal="new-chat-modal">✕</button>
+      </div>
+      <form id="new-chat-form" class="sheet-body">
+        <label class="field-label">所属工作区项目</label>
+        <select id="new-chat-project" class="field-select">
+          <option value="">默认项目 (跟随最近活跃工作区)</option>
+        </select>
+
+        <label class="field-label">模型档位</label>
+        <select id="new-chat-model" class="field-select">
+          <option value="pro">Pro (复杂编码与架构推理)</option>
+          <option value="flash" selected>Flash (高速均衡默认)</option>
+          <option value="flash_lite">Flash Lite (极速轻量任务)</option>
+        </select>
+
+        <label class="field-label">对话标题 (可选)</label>
+        <input id="new-chat-title" type="text" class="field-input" placeholder="留空自动根据内容生成">
+
+        <label class="field-label">首条任务指令</label>
+        <textarea id="new-chat-prompt" class="field-textarea" rows="4" placeholder="描述你想让 Antigravity 完成的任务..."></textarea>
+
+        <button type="submit" id="btn-create-submit" class="btn-primary btn-block">立即创建并启动</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 2: Artifacts & Plan Viewer Sheet -->
+  <div id="artifact-modal" class="sheet-modal full-sheet hidden">
+    <div class="sheet-card full-card">
+      <div class="sheet-head">
+        <h3 id="artifact-modal-title">会话文档与产物</h3>
+        <button class="icon-btn" data-close-modal="artifact-modal">✕</button>
+      </div>
+      <div id="artifact-tabs" class="artifact-tabs"></div>
+      <div id="artifact-viewer" class="artifact-viewer"></div>
+      <div id="artifact-footer-actions" class="artifact-footer">
+        <button id="btn-sheet-approve" class="btn-approve">✅ 批准此计划并开始执行</button>
+        <button id="btn-sheet-feedback" class="btn-ghost">✏️ 引用文档写修改意见</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Conversation Context Action Sheet -->
+  <div id="conv-action-modal" class="sheet-modal hidden">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <h3 id="conv-action-title">管理对话</h3>
+        <button class="icon-btn" data-close-modal="conv-action-modal">✕</button>
+      </div>
+      <div class="action-sheet-list">
+        <button id="act-pin" class="action-item">📌 切换置顶</button>
+        <button id="act-star" class="action-item">⭐ 切换星标</button>
+        <button id="act-rename" class="action-item">✏️ 重命名标题</button>
+        <button id="act-archive" class="action-item danger">📦 归档对话</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/m/app.js"></script>
+</body>
+</html>
