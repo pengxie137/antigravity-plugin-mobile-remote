@@ -10,18 +10,16 @@ test('TunnelManager: provider candidate ordering deprioritizes Cloudflare during
   try {
     const tm = new TunnelManager({ stateDir: dir });
 
-    // Default auto order starts with cloudflare -> localhost.run -> pinggy
+    // Default auto order starts with cloudflare -> localhost.run
     assert.deepEqual(tm._buildCandidateProviders({ mode: 'quick', provider: 'auto' }), [
       'cloudflare',
       'localhost.run',
-      'pinggy',
     ]);
 
-    // When Cloudflare hits 429 cooldown, localhost.run & pinggy move ahead immediately
+    // When Cloudflare hits 429 cooldown, localhost.run moves ahead immediately
     tm.cfRateLimitedUntil = Date.now() + 60_000;
     assert.deepEqual(tm._buildCandidateProviders({ mode: 'quick', provider: 'auto' }), [
       'localhost.run',
-      'pinggy',
       'cloudflare',
     ]);
 

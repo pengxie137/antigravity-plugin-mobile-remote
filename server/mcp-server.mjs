@@ -5,6 +5,7 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,7 @@ const __dirname = path.dirname(__filename);
 const GATEWAY_SCRIPT = path.join(__dirname, 'gateway.mjs');
 const DESKTOP_HTML_PATH = path.resolve(__dirname, '..', 'web', 'desktop-panel.html');
 const APP_URI = 'ui://mobile-remote/panel.html';
-const SERVER_INFO = { name: 'mobile-remote', version: '0.3.1' };
+const SERVER_INFO = { name: 'mobile-remote', version: '0.3.2' };
 
 const pluginDataArg = parseCliFlag(process.argv.slice(2), 'plugin-data');
 const STATE_DIR = ensurePrivateDir(resolveStateDir({ pluginDataArg }));
@@ -105,12 +106,12 @@ const TOOLS = [
         mode: {
           type: 'string',
           enum: ['quick', 'named', 'custom'],
-          description: '隧道模式：quick（免账号多通道快速隧道：自动优选 Cloudflare / localhost.run / Pinggy）、named（Cloudflare 固定域名 Token）、custom（自定义公网 URL）。',
+          description: '隧道模式：quick（免账号双通道快速隧道：自动优选 Cloudflare / localhost.run）、named（Cloudflare 固定域名 Token）、custom（自定义公网 URL）。',
         },
         provider: {
           type: 'string',
-          enum: ['auto', 'cloudflare', 'localhost.run', 'pinggy'],
-          description: 'quick 模式下的公网通道：auto（默认，遇 Cloudflare 429 自动秒切 localhost.run / Pinggy）、cloudflare、localhost.run、pinggy。',
+          enum: ['auto', 'cloudflare', 'localhost.run'],
+          description: 'quick 模式下的公网通道：auto（默认，遇 Cloudflare 429 自动秒切 localhost.run）、cloudflare、localhost.run。',
         },
         token: {
           type: 'string',
@@ -205,19 +206,27 @@ const TOOLS = [
   },
 ];
 
-async function checkGatewayEndpoint(ep) {
-  if (!ep?.adminPort || !ep?.adminSecret) return false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 800);
-  try {
-    const res = await fetch(`http://127.0.0.1:${ep.adminPort}/healthz`, { signal: controller.signal });
-    await res.body?.cancel().catch(() => {});
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
+function checkGatewayEndpoint(ep) {
+  if (!ep?.adminPort || !ep?.adminSecret) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        hostname: '127.0.0.1',
+        port: Number(ep.adminPort),
+        path: '/healthz',
+        timeout: 2200,
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on('error', () => resolve(false));
+  });
 }
 
 let launchingPromise = null;

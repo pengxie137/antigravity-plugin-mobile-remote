@@ -4,6 +4,7 @@
 // - Mobile Data Plane (<bindHost>:<dataPort>, default 0.0.0.0:6879): QR/PIN pairing, mobile PWA (/m),
 //   sandboxed artifact media reader, and authenticated JSON-RPC WebSocket (/ws).
 
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -142,7 +143,8 @@ export class MobileRemoteGateway {
     this.settingsFile = path.join(this.stateDir, 'gateway-settings.json');
     const savedSettings = readJsonSafe(this.settingsFile, {}) || {};
 
-    this.dataPort = Number(dataPort ?? savedSettings.dataPort ?? DEFAULT_DATA_PORT);
+    this.configuredDataPort = Number(dataPort ?? savedSettings.dataPort ?? DEFAULT_DATA_PORT);
+    this.dataPort = this.configuredDataPort;
     this.bindMode = bindMode || savedSettings.bindMode || 'lan';
     this.preferredLanIp = savedSettings.preferredLanIp || '';
     this.adminPort = Number(adminPort || 0);
@@ -152,6 +154,11 @@ export class MobileRemoteGateway {
     this.upstream = upstream || new AntigravityUpstream({ sharedRuntimeDir: this.sharedRuntimeDir });
     this.transcriptHub = new TranscriptHub(this.upstream);
     this.tunnel = tunnelManager || new TunnelManager({ stateDir: this.stateDir });
+    this.tunnel.on('change', (snap) => {
+      if (snap.phase === 'running' && snap.publicUrl && !this.pairing.getActiveOffer()) {
+        this.pairing.issueOffer();
+      }
+    });
 
     this.adminServer = null;
     this.dataServer = null;
@@ -162,13 +169,44 @@ export class MobileRemoteGateway {
   _saveSettings() {
     writeAtomicJson(this.settingsFile, {
       bindMode: this.bindMode,
-      dataPort: this.dataState.port || this.dataPort,
+      dataPort: this.configuredDataPort || DEFAULT_DATA_PORT,
       preferredLanIp: this.preferredLanIp,
       updatedAt: Date.now(),
     });
   }
 
+  _reapPriorGatewayInstance() {
+    const dirs = [this.stateDir, this.sharedRuntimeDir];
+    const seenPids = new Set();
+    for (const dir of dirs) {
+      const ep = readJsonSafe(path.join(dir, 'gateway-endpoint.json'), null);
+      const pid = Number(ep?.pid || 0);
+      if (!pid || pid === process.pid || seenPids.has(pid)) continue;
+      // Only reap if it shares the exact same stateDir
+      if (ep?.stateDir && path.resolve(ep.stateDir) !== path.resolve(this.stateDir)) continue;
+      seenPids.add(pid);
+      try {
+        if (process.platform === 'win32') {
+          const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+            timeout: 2000,
+          });
+          if (/\bnode(?:\.exe)?\b/i.test(out)) process.kill(pid);
+        } else {
+          const out = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+            timeout: 2000,
+          });
+          if (/\bnode\b/i.test(out)) process.kill(pid, 'SIGTERM');
+        }
+      } catch {}
+    }
+  }
+
   async start({ restoreTunnel = true } = {}) {
+    this._reapPriorGatewayInstance();
     await this._startAdminServer();
     await this._startDataServer(this.bindMode, this.dataPort);
     this._writeEndpointDiscovery();

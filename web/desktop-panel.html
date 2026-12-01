@@ -258,10 +258,9 @@
       <div id="tunnel-form-quick">
         <div class="field-row">
           <select id="quick-provider" class="select">
-            <option value="auto">智能多通道容灾 (Cloudflare 遇 429 自动秒切 localhost.run / Pinggy)</option>
+            <option value="auto">智能双通道容灾 (优先 Cloudflare，遇 429 秒切 localhost.run)</option>
+            <option value="cloudflare">Cloudflare Quick Tunnel (HTTP/2 边缘节点)</option>
             <option value="localhost.run">localhost.run (系统内置 SSH 直连，免限流)</option>
-            <option value="pinggy">Pinggy.io (443 端口穿透)</option>
-            <option value="cloudflare">仅 Cloudflare Quick Tunnel</option>
           </select>
         </div>
       </div>
@@ -464,8 +463,9 @@
 
       // Tunnel
       const tunBadge = $('tunnel-badge');
-      if (tun.requestedProvider && $('quick-provider')) {
-        $('quick-provider').value = tun.requestedProvider;
+      const provSel = $('quick-provider');
+      if (tun.requestedProvider && provSel && document.activeElement !== provSel && !provSel.dataset.dirty) {
+        provSel.value = tun.requestedProvider;
       }
       if (tun.phase === 'running' && tun.publicUrl) {
         tunBadge.textContent = `公网已通 (${tun.provider || tun.mode})`;
@@ -588,7 +588,12 @@
       reportHeight();
     });
 
+    $('quick-provider').addEventListener('change', (e) => {
+      e.target.dataset.dirty = '1';
+    });
+
     $('btn-tunnel-start').addEventListener('click', () => {
+      $('quick-provider').dataset.dirty = '';
       const btn = $('btn-tunnel-start');
       btn.disabled = true;
       btn.textContent = '正在启动隧道...';
@@ -657,7 +662,7 @@
 
     // Boot MCP App Handshake
     sendRequest('ui/initialize', {
-      appInfo: { name: 'Mobile Remote', version: '0.3.1' },
+      appInfo: { name: 'Mobile Remote', version: '0.3.2' },
       appCapabilities: {},
       protocolVersion: '2026-01-26',
     })
