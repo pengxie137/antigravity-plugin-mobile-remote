@@ -1,8 +1,8 @@
-// network-tunnel.mjs: Cross-platform LAN/Tailscale IPv4 discovery, orphan cloudflared reaper,
-// Cloudflare Quick Tunnel + Named Tunnel manager (HTTP/2 transport, 60s watchdog, auto-restore),
-// and automatic binary installer for Windows, macOS, and Linux.
+// network-tunnel.mjs: Cross-platform LAN/Tailscale IPv4 discovery, orphan process reaper,
+// resilient multi-provider Quick Tunnel (Cloudflare -> localhost.run SSH -> Pinggy 443 SSH) + Named Tunnel manager
+// with HTTP 429 fast-failover, live domain rotation, proxy-aware 60s watchdog, and exponential backoff.
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -69,7 +69,6 @@ export function locateCloudflared({ stateDir } = {}) {
     candidates.push('/opt/homebrew/bin/cloudflared', '/usr/local/bin/cloudflared', '/usr/bin/cloudflared');
   }
 
-  // Reuse cached binary from DSH if installed on the same machine
   const dshRoots = [
     process.env.DSH_HOME,
     process.env.DSH_BASE_DIR ? path.join(process.env.DSH_BASE_DIR, 'runtime', 'dsh-home') : '',
@@ -84,6 +83,27 @@ export function locateCloudflared({ stateDir } = {}) {
     );
   }
 
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+    } catch {}
+  }
+  return null;
+}
+
+export function locateSshBinary() {
+  const exeName = process.platform === 'win32' ? 'ssh.exe' : 'ssh';
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    candidates.push(path.join(sysRoot, 'System32', 'OpenSSH', 'ssh.exe'));
+  } else {
+    candidates.push('/usr/bin/ssh', '/bin/ssh', '/opt/homebrew/bin/ssh');
+  }
+  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    candidates.push(path.join(dir, exeName));
+  }
   for (const c of candidates) {
     try {
       if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
@@ -117,7 +137,7 @@ function downloadWithRedirects(url, destFile, redirectsLeft = 5) {
   return new Promise((resolve, reject) => {
     if (redirectsLeft < 0) return reject(new Error('Too many redirects downloading cloudflared'));
     https
-      .get(url, { headers: { 'User-Agent': 'antigravity-plugin-mobile-remote/0.2.0' } }, (res) => {
+      .get(url, { headers: { 'User-Agent': 'antigravity-plugin-mobile-remote/0.3.1' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           const nextUrl = new URL(res.headers.location, url).toString();
@@ -199,15 +219,37 @@ export async function probePublicUrl(url, timeoutMs = 6000) {
       signal: controller.signal,
     });
     await res.body?.cancel().catch(() => {});
-    return res.status < 500;
+    if (res.status < 500) return true;
   } catch {
-    return false;
+    // Fall through to curl when HTTPS_PROXY is present (Node fetch does not read HTTPS_PROXY by default)
   } finally {
     clearTimeout(timer);
   }
+
+  if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.ALL_PROXY) {
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const nullSink = process.platform === 'win32' ? 'NUL' : '/dev/null';
+    const maxSec = String(Math.max(2, Math.ceil(timeoutMs / 1000)));
+    return new Promise((resolve) => {
+      execFile(
+        curlBin,
+        ['-sS', '-o', nullSink, '-w', '%{http_code}', '--max-time', maxSec, url],
+        { windowsHide: true, timeout: timeoutMs + 1500 },
+        (err, stdout) => {
+          if (err) return resolve(false);
+          const code = Number(String(stdout || '').trim());
+          resolve(code >= 200 && code < 500);
+        }
+      );
+    });
+  }
+  return false;
 }
 
-const QUICK_TUNNEL_URL_RE = new RegExp('https://[a-z0-9-]+\\.trycloudflare\\.com', 'i');
+const CF_QUICK_URL_RE = new RegExp('https://[a-z0-9-]+\\.trycloudflare\\.com\\b', 'i');
+const LHR_URL_RE = new RegExp('https://[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.lhr\\.life\\b', 'i');
+const PINGGY_URL_RE = new RegExp('https://[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.pinggy\\.link\\b', 'i');
+const CF_429_COOLDOWN_MS = 15 * 60_000;
 
 export class TunnelManager extends EventEmitter {
   constructor({ stateDir }) {
@@ -218,12 +260,17 @@ export class TunnelManager extends EventEmitter {
 
     this.phase = 'stopped'; // 'stopped' | 'starting' | 'running' | 'failed'
     this.mode = 'off'; // 'off' | 'quick' | 'named' | 'custom'
+    this.provider = ''; // 'cloudflare' | 'localhost.run' | 'pinggy' | 'named' | 'custom'
+    this.requestedProvider = 'auto';
     this.publicUrl = '';
     this.error = '';
     this.child = null;
     this.watchdogTimer = null;
     this.restartTimer = null;
+    this.stableRunTimer = null;
     this.consecutiveProbeFails = 0;
+    this.reconnectAttempt = 0;
+    this.cfRateLimitedUntil = 0;
     this.desired = null;
 
     this._reapOrphanChild();
@@ -232,6 +279,7 @@ export class TunnelManager extends EventEmitter {
   _reapOrphanChild() {
     const rec = readJsonSafe(this.orphanFile, null);
     if (!rec?.pid) return;
+    const matchRe = rec.exe === 'ssh' ? /\bssh(?:\.exe)?\b/i : /\bcloudflared(?:\.exe)?\b/i;
     try {
       if (process.platform === 'win32') {
         const out = execFileSync('tasklist', ['/FI', `PID eq ${Number(rec.pid)}`, '/FO', 'CSV', '/NH'], {
@@ -239,14 +287,14 @@ export class TunnelManager extends EventEmitter {
           stdio: ['ignore', 'pipe', 'ignore'],
           timeout: 2000,
         });
-        if (/cloudflared/i.test(out)) process.kill(Number(rec.pid));
+        if (matchRe.test(out)) process.kill(Number(rec.pid));
       } else {
         const out = execFileSync('ps', ['-p', String(Number(rec.pid)), '-o', 'comm='], {
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],
           timeout: 2000,
         });
-        if (/cloudflared/i.test(out)) process.kill(Number(rec.pid), 'SIGTERM');
+        if (matchRe.test(out)) process.kill(Number(rec.pid), 'SIGTERM');
       }
     } catch {}
     try {
@@ -256,13 +304,16 @@ export class TunnelManager extends EventEmitter {
 
   snapshot() {
     const binPath = locateCloudflared({ stateDir: this.stateDir });
+    const sshPath = locateSshBinary();
     return {
       phase: this.phase,
       mode: this.mode,
+      provider: this.provider || undefined,
+      requestedProvider: this.mode === 'quick' ? this.requestedProvider : undefined,
       publicUrl: this.publicUrl || undefined,
       error: this.error || undefined,
-      binaryInstalled: Boolean(binPath),
-      binaryPath: binPath || undefined,
+      binaryInstalled: Boolean(binPath || sshPath),
+      binaryPath: binPath || sshPath || undefined,
     };
   }
 
@@ -271,25 +322,29 @@ export class TunnelManager extends EventEmitter {
     if (!saved?.mode || saved.mode === 'off') return null;
     return this.start({
       mode: saved.mode,
+      provider: saved.provider || 'auto',
       localPort,
       token: saved.token || '',
       publicUrl: saved.publicUrl || '',
     });
   }
 
-  async start({ mode = 'quick', localPort, token = '', publicUrl = '' }) {
+  async start({ mode = 'quick', provider = 'auto', localPort, token = '', publicUrl = '' }) {
     await this.stop();
     const cleanUrl = String(publicUrl || '').trim().replace(/\/+$/, '');
+    const cleanProvider = ['auto', 'cloudflare', 'localhost.run', 'pinggy'].includes(provider) ? provider : 'auto';
 
     if (mode === 'custom') {
       if (!/^https?:\/\/[^/\s]+$/i.test(cleanUrl)) {
         this.phase = 'failed';
         this.mode = 'custom';
+        this.provider = 'custom';
         this.error = '自定义公网地址格式无效（示例：https://agy.example.com）';
         this.emit('change', this.snapshot());
         return this.snapshot();
       }
       this.mode = 'custom';
+      this.provider = 'custom';
       this.phase = 'running';
       this.publicUrl = cleanUrl;
       this.error = '';
@@ -302,21 +357,31 @@ export class TunnelManager extends EventEmitter {
       if (!token || !/^https?:\/\/[^/\s]+$/i.test(cleanUrl)) {
         this.phase = 'failed';
         this.mode = 'named';
+        this.provider = 'named';
         this.error = '固定域名隧道需同时填写 Tunnel Token 与公网域名 (https://...)';
         this.emit('change', this.snapshot());
         return this.snapshot();
       }
     }
 
-    this.desired = { mode, localPort: Number(localPort), token: String(token || '').trim(), publicUrl: cleanUrl };
+    this.desired = {
+      mode,
+      provider: cleanProvider,
+      localPort: Number(localPort),
+      token: String(token || '').trim(),
+      publicUrl: cleanUrl,
+    };
     this.mode = mode;
+    this.requestedProvider = cleanProvider;
+    this.provider = mode === 'named' ? 'named' : '';
     this.phase = 'starting';
     this.publicUrl = '';
     this.error = '';
+    this.reconnectAttempt = 0;
     this.emit('change', this.snapshot());
 
     if (mode === 'quick') {
-      writeAtomicJson(this.configFile, { mode: 'quick' });
+      writeAtomicJson(this.configFile, { mode: 'quick', provider: cleanProvider });
     } else if (mode === 'named') {
       writeAtomicJson(this.configFile, { mode: 'named', token: this.desired.token, publicUrl: cleanUrl });
     }
@@ -325,30 +390,153 @@ export class TunnelManager extends EventEmitter {
     return this.snapshot();
   }
 
+  _buildCandidateProviders(target) {
+    if (target.mode === 'named') return ['named'];
+    if (target.provider && target.provider !== 'auto') return [target.provider];
+    const order = [];
+    if (Date.now() >= this.cfRateLimitedUntil) {
+      order.push('cloudflare');
+    }
+    order.push('localhost.run', 'pinggy');
+    if (!order.includes('cloudflare')) {
+      order.push('cloudflare');
+    }
+    return order;
+  }
+
   async _spawnDesired() {
     if (!this.desired) return;
     const target = this.desired;
-    let binPath;
-    try {
-      binPath = await ensureCloudflaredBinary({ stateDir: this.stateDir });
-    } catch (err) {
-      this.phase = 'failed';
-      this.error = `无法准备 cloudflared: ${err.message}`;
-      this.emit('change', this.snapshot());
-      return;
+    const candidates = this._buildCandidateProviders(target);
+    const errors = [];
+
+    for (const prov of candidates) {
+      if (this.desired !== target) return;
+      const ok = await this._trySingleProvider(target, prov, errors);
+      if (ok) return;
     }
 
-    const args =
-      target.mode === 'named'
-        ? ['tunnel', '--no-autoupdate', '--edge-ip-version', '4', '--protocol', 'http2', 'run', '--token', target.token]
-        : ['tunnel', '--no-autoupdate', '--edge-ip-version', '4', '--protocol', 'http2', '--url', `http://127.0.0.1:${target.localPort}`];
+    if (this.desired !== target) return;
+    const delayMs = Math.min(60_000, 3000 * Math.pow(2, Math.min(this.reconnectAttempt, 4)));
+    this.reconnectAttempt += 1;
+    this.phase = 'failed';
+    const summary = errors.filter(Boolean).join(' | ') || '公网边缘节点连接失败';
+    this.error = `${summary}（${Math.round(delayMs / 1000)}s 后自动重试）`;
+    this.emit('change', this.snapshot());
+    this.restartTimer = setTimeout(() => {
+      if (this.desired === target) {
+        this.phase = 'starting';
+        this.emit('change', this.snapshot());
+        this._spawnDesired().catch(() => {});
+      }
+    }, delayMs);
+    this.restartTimer.unref?.();
+  }
 
-    await new Promise((resolve) => {
+  async _trySingleProvider(target, prov, errorsOut) {
+    let binPath = '';
+    let args = [];
+    let urlRegex = null;
+    let exeTag = 'cloudflared';
+    let connectTimeoutMs = 15_000;
+
+    if (prov === 'named') {
+      try {
+        binPath = await ensureCloudflaredBinary({ stateDir: this.stateDir });
+      } catch (err) {
+        errorsOut.push(`cloudflared 准备失败: ${err.message}`);
+        return false;
+      }
+      args = ['tunnel', '--no-autoupdate', '--edge-ip-version', '4', '--protocol', 'http2', 'run', '--token', target.token];
+      connectTimeoutMs = 22_000;
+    } else if (prov === 'cloudflare') {
+      try {
+        binPath = await ensureCloudflaredBinary({ stateDir: this.stateDir });
+      } catch (err) {
+        errorsOut.push(`cloudflared 不可用: ${err.message}`);
+        return false;
+      }
+      args = [
+        'tunnel',
+        '--no-autoupdate',
+        '--edge-ip-version',
+        '4',
+        '--protocol',
+        'http2',
+        '--url',
+        `http://127.0.0.1:${target.localPort}`,
+      ];
+      urlRegex = CF_QUICK_URL_RE;
+      connectTimeoutMs = 14_000;
+    } else if (prov === 'localhost.run' || prov === 'pinggy') {
+      binPath = locateSshBinary();
+      if (!binPath) {
+        errorsOut.push('系统未安装 OpenSSH 客户端 (ssh)');
+        return false;
+      }
+      exeTag = 'ssh';
+      const nullKnown = process.platform === 'win32' ? 'NUL' : '/dev/null';
+      if (prov === 'localhost.run') {
+        args = [
+          '-T',
+          '-o',
+          'StrictHostKeyChecking=no',
+          '-o',
+          `UserKnownHostsFile=${nullKnown}`,
+          '-o',
+          'BatchMode=yes',
+          '-o',
+          'ConnectTimeout=10',
+          '-o',
+          'ServerAliveInterval=30',
+          '-o',
+          'ServerAliveCountMax=3',
+          '-o',
+          'ExitOnForwardFailure=yes',
+          '-R',
+          `80:127.0.0.1:${target.localPort}`,
+          'nokey@localhost.run',
+        ];
+        urlRegex = LHR_URL_RE;
+      } else {
+        args = [
+          '-T',
+          '-o',
+          'StrictHostKeyChecking=no',
+          '-o',
+          `UserKnownHostsFile=${nullKnown}`,
+          '-o',
+          'BatchMode=yes',
+          '-o',
+          'ConnectTimeout=10',
+          '-o',
+          'ServerAliveInterval=30',
+          '-o',
+          'ServerAliveCountMax=3',
+          '-o',
+          'ExitOnForwardFailure=yes',
+          '-p',
+          '443',
+          '-R',
+          `0:127.0.0.1:${target.localPort}`,
+          'a.pinggy.io',
+        ];
+        urlRegex = PINGGY_URL_RE;
+      }
+      connectTimeoutMs = 14_000;
+    } else {
+      return false;
+    }
+
+    return new Promise((resolve) => {
       let settled = false;
-      const finish = () => {
+      let established = false;
+      let lastLogErr = '';
+
+      const finish = (ok) => {
         if (settled) return;
         settled = true;
-        resolve();
+        resolve(ok);
       };
 
       const childEnv = { ...process.env };
@@ -361,72 +549,117 @@ export class TunnelManager extends EventEmitter {
         env: childEnv,
       });
       this.child = child;
+      this.provider = prov;
       if (child.pid) {
-        writeAtomicJson(this.orphanFile, { pid: child.pid, mode: target.mode, startedAt: Date.now() });
+        writeAtomicJson(this.orphanFile, { pid: child.pid, exe: exeTag, mode: target.mode, startedAt: Date.now() });
       }
 
       const timeout = setTimeout(() => {
-        if (this.phase === 'starting') {
-          this.phase = 'failed';
-          this.error = '等待 Cloudflare 隧道分配地址超时 (25s)';
-          this.emit('change', this.snapshot());
-          finish();
+        if (!established) {
+          errorsOut.push(`${prov} 连接超时`);
+          if (this.child === child) this.child = null;
+          try {
+            child.kill();
+          } catch {}
+          finish(false);
         }
-      }, 25_000);
+      }, connectTimeoutMs);
       timeout.unref?.();
 
-      const handleLine = (chunk) => {
+      const onConnected = (assignedUrl) => {
+        clearTimeout(timeout);
+        const wasEstablished = established;
+        established = true;
+        this.publicUrl = assignedUrl;
+        this.provider = prov;
+        this.phase = 'running';
+        this.error = '';
+        if (!wasEstablished) {
+          this._startWatchdog();
+          clearTimeout(this.stableRunTimer);
+          this.stableRunTimer = setTimeout(() => {
+            if (this.phase === 'running') this.reconnectAttempt = 0;
+          }, 15_000);
+          this.stableRunTimer.unref?.();
+        }
+        this.emit('change', this.snapshot());
+        finish(true);
+      };
+
+      let rollingBuf = '';
+      const handleChunk = (chunk) => {
         const text = String(chunk || '');
-        if (target.mode === 'quick') {
-          const m = text.match(QUICK_TUNNEL_URL_RE);
-          if (m && this.publicUrl !== m[0]) {
-            clearTimeout(timeout);
-            this.publicUrl = m[0];
-            this.phase = 'running';
-            this.error = '';
-            this._startWatchdog();
-            this.emit('change', this.snapshot());
-            finish();
+        rollingBuf = (rollingBuf + text).slice(-8192);
+
+        if (prov === 'cloudflare' && /status 429|429 Too Many Requests/i.test(text)) {
+          this.cfRateLimitedUntil = Date.now() + CF_429_COOLDOWN_MS;
+          lastLogErr = 'Cloudflare 临时隧道触发 429 限流';
+        } else if (/permission denied|connection refused|failed|error/i.test(text)) {
+          const cleanLine = text
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .find((l) => /429|failed|denied|refused|error/i.test(l));
+          if (cleanLine) lastLogErr = cleanLine.slice(0, 120);
+        }
+
+        if (prov === 'named') {
+          if (/Registered tunnel connection|Connection .* registered/i.test(rollingBuf) && !established) {
+            onConnected(target.publicUrl);
           }
-        } else if (target.mode === 'named') {
-          if (/Registered tunnel connection|Connection .* registered/i.test(text) && this.phase !== 'running') {
-            clearTimeout(timeout);
-            this.publicUrl = target.publicUrl;
-            this.phase = 'running';
-            this.error = '';
-            this._startWatchdog();
-            this.emit('change', this.snapshot());
-            finish();
+        } else if (urlRegex) {
+          // Match latest URL in buffer (handles live domain rotation on localhost.run)
+          const matches = [...rollingBuf.matchAll(new RegExp(urlRegex.source, 'gi'))];
+          if (matches.length > 0) {
+            const latestUrl = matches[matches.length - 1][0];
+            if (!established || this.publicUrl !== latestUrl) {
+              onConnected(latestUrl);
+            }
           }
         }
       };
 
-      child.stdout?.on('data', handleLine);
-      child.stderr?.on('data', handleLine);
+      child.stdout?.on('data', handleChunk);
+      child.stderr?.on('data', handleChunk);
+
       child.on('error', (err) => {
         clearTimeout(timeout);
-        this.phase = 'failed';
-        this.error = err.message;
-        this.emit('change', this.snapshot());
-        finish();
+        if (this.child === child) this.child = null;
+        errorsOut.push(`${prov}: ${err.message}`);
+        finish(false);
       });
+
       child.on('exit', (code) => {
         clearTimeout(timeout);
+        if (!established) {
+          if (this.child === child) this.child = null;
+          errorsOut.push(lastLogErr || `${prov} 退出 (code=${code})`);
+          finish(false);
+          return;
+        }
+
+        // Tunnel was previously running and dropped — schedule exponential-backoff reconnect
         if (this.child === child) {
           this.child = null;
           this._clearWatchdog();
+          clearTimeout(this.stableRunTimer);
           try {
             fs.rmSync(this.orphanFile, { force: true });
           } catch {}
-          if (this.desired) {
+          if (this.desired === target) {
+            const delayMs = Math.min(60_000, 3000 * Math.pow(2, Math.min(this.reconnectAttempt, 4)));
+            this.reconnectAttempt += 1;
             this.phase = 'starting';
-            this.error = `cloudflared 退出 (code=${code})，3 秒后自动重连...`;
+            this.publicUrl = '';
+            this.error = `隧道连接中断 (${prov}, code=${code})，${Math.round(delayMs / 1000)} 秒后自动重连...`;
             this.emit('change', this.snapshot());
-            this.restartTimer = setTimeout(() => this._spawnDesired(), 3000);
+            this.restartTimer = setTimeout(() => {
+              if (this.desired === target) {
+                this._spawnDesired().catch(() => {});
+              }
+            }, delayMs);
             this.restartTimer.unref?.();
           }
         }
-        finish();
       });
     });
   }
@@ -436,12 +669,12 @@ export class TunnelManager extends EventEmitter {
     this.consecutiveProbeFails = 0;
     this.watchdogTimer = setInterval(async () => {
       if (this.phase !== 'running' || !this.publicUrl || !this.child) return;
-      const alive = await probePublicUrl(`${this.publicUrl}/api/pair/ping`, 6000);
+      const alive = await probePublicUrl(`${this.publicUrl}/api/pair/ping`, 7000);
       if (alive) {
         this.consecutiveProbeFails = 0;
       } else {
         this.consecutiveProbeFails += 1;
-        if (this.consecutiveProbeFails >= 2 && this.child) {
+        if (this.consecutiveProbeFails >= 3 && this.child) {
           this.consecutiveProbeFails = 0;
           try {
             this.child.kill();
@@ -462,6 +695,7 @@ export class TunnelManager extends EventEmitter {
   async stop({ clearSaved = false } = {}) {
     this.desired = null;
     this._clearWatchdog();
+    clearTimeout(this.stableRunTimer);
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
@@ -498,6 +732,7 @@ export class TunnelManager extends EventEmitter {
     }
     this.phase = 'stopped';
     this.mode = 'off';
+    this.provider = '';
     this.publicUrl = '';
     this.error = '';
     this.emit('change', this.snapshot());

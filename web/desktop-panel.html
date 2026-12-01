@@ -255,6 +255,17 @@
         <button class="tab" data-tmode="custom">自定义公网 URL</button>
       </div>
 
+      <div id="tunnel-form-quick">
+        <div class="field-row">
+          <select id="quick-provider" class="select">
+            <option value="auto">智能多通道容灾 (Cloudflare 遇 429 自动秒切 localhost.run / Pinggy)</option>
+            <option value="localhost.run">localhost.run (系统内置 SSH 直连，免限流)</option>
+            <option value="pinggy">Pinggy.io (443 端口穿透)</option>
+            <option value="cloudflare">仅 Cloudflare Quick Tunnel</option>
+          </select>
+        </div>
+      </div>
+
       <div id="tunnel-form-named" class="hidden">
         <div class="field-row">
           <input id="cf-token" type="password" class="input" placeholder="粘贴 Cloudflare Tunnel Token">
@@ -453,8 +464,11 @@
 
       // Tunnel
       const tunBadge = $('tunnel-badge');
+      if (tun.requestedProvider && $('quick-provider')) {
+        $('quick-provider').value = tun.requestedProvider;
+      }
       if (tun.phase === 'running' && tun.publicUrl) {
-        tunBadge.textContent = `公网已通 (${tun.mode})`;
+        tunBadge.textContent = `公网已通 (${tun.provider || tun.mode})`;
         tunBadge.className = 'badge ok';
         $('btn-tunnel-stop').classList.remove('hidden');
         $('tunnel-url-display').textContent = tun.publicUrl + '/m';
@@ -568,6 +582,7 @@
       for (const el of document.querySelectorAll('#tunnel-tabs .tab')) {
         el.classList.toggle('active', el === tab);
       }
+      $('tunnel-form-quick').classList.toggle('hidden', selectedTunnelTab !== 'quick');
       $('tunnel-form-named').classList.toggle('hidden', selectedTunnelTab !== 'named');
       $('tunnel-form-custom').classList.toggle('hidden', selectedTunnelTab !== 'custom');
       reportHeight();
@@ -578,7 +593,9 @@
       btn.disabled = true;
       btn.textContent = '正在启动隧道...';
       const args = { action: 'start', mode: selectedTunnelTab };
-      if (selectedTunnelTab === 'named') {
+      if (selectedTunnelTab === 'quick') {
+        args.provider = $('quick-provider').value || 'auto';
+      } else if (selectedTunnelTab === 'named') {
         args.token = $('cf-token').value.trim();
         args.publicUrl = $('cf-public-url').value.trim();
       } else if (selectedTunnelTab === 'custom') {
@@ -640,7 +657,7 @@
 
     // Boot MCP App Handshake
     sendRequest('ui/initialize', {
-      appInfo: { name: 'Mobile Remote', version: '0.2.0' },
+      appInfo: { name: 'Mobile Remote', version: '0.3.1' },
       appCapabilities: {},
       protocolVersion: '2026-01-26',
     })

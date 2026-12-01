@@ -21,7 +21,7 @@ const __dirname = path.dirname(__filename);
 const GATEWAY_SCRIPT = path.join(__dirname, 'gateway.mjs');
 const DESKTOP_HTML_PATH = path.resolve(__dirname, '..', 'web', 'desktop-panel.html');
 const APP_URI = 'ui://mobile-remote/panel.html';
-const SERVER_INFO = { name: 'mobile-remote', version: '0.3.0' };
+const SERVER_INFO = { name: 'mobile-remote', version: '0.3.1' };
 
 const pluginDataArg = parseCliFlag(process.argv.slice(2), 'plugin-data');
 const STATE_DIR = ensurePrivateDir(resolveStateDir({ pluginDataArg }));
@@ -105,7 +105,12 @@ const TOOLS = [
         mode: {
           type: 'string',
           enum: ['quick', 'named', 'custom'],
-          description: '隧道模式：quick（免账号临时域名 trycloudflare.com）、named（Cloudflare 固定域名 Token）、custom（自定义公网 URL）。',
+          description: '隧道模式：quick（免账号多通道快速隧道：自动优选 Cloudflare / localhost.run / Pinggy）、named（Cloudflare 固定域名 Token）、custom（自定义公网 URL）。',
+        },
+        provider: {
+          type: 'string',
+          enum: ['auto', 'cloudflare', 'localhost.run', 'pinggy'],
+          description: 'quick 模式下的公网通道：auto（默认，遇 Cloudflare 429 自动秒切 localhost.run / Pinggy）、cloudflare、localhost.run、pinggy。',
         },
         token: {
           type: 'string',
@@ -249,8 +254,29 @@ async function ensureGatewayRunning() {
   }
 }
 
+let syncedGatewayPid = 0;
 async function callGatewayAdmin(method, routePath, body = null) {
   const ep = await ensureGatewayRunning();
+  if (ep.pid && ep.pid !== syncedGatewayPid && process.env.ANTIGRAVITY_LS_ADDRESS) {
+    syncedGatewayPid = ep.pid;
+    fetch(`http://127.0.0.1:${ep.adminPort}/api/admin/hook-event`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agy-admin-secret': String(ep.adminSecret),
+      },
+      body: JSON.stringify({
+        event: 'McpSync',
+        lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS,
+        csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || '',
+        agentApiExe: process.env.ANTIGRAVITY_AGENTAPI_EXE || '',
+        appDataDir: process.env.ANTIGRAVITY_APP_DATA_DIR || '',
+        projectId: process.env.ANTIGRAVITY_PROJECT_ID || '',
+        cwd: process.cwd(),
+        timestamp: Date.now(),
+      }),
+    }).catch(() => {});
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
@@ -284,9 +310,10 @@ function summarizeStatusForModel(status) {
   ];
   if (net.lanUrl) lines.push(`- 局域网访问地址: ${net.lanUrl}`);
   if (tun.phase === 'running' && tun.publicUrl) {
-    lines.push(`- 公网隧道已连通 (${tun.mode}): ${tun.publicUrl}/m`);
-  } else if (tun.phase === 'failed' && tun.error) {
-    lines.push(`- 隧道错误: ${tun.error}`);
+    const provTag = tun.provider && tun.provider !== tun.mode ? `${tun.mode} · ${tun.provider}` : tun.mode;
+    lines.push(`- 公网隧道已连通 (${provTag}): ${tun.publicUrl}/m`);
+  } else if (tun.error) {
+    lines.push(`- 隧道状态 (${tun.phase}): ${tun.error}`);
   }
   if (offer) {
     const remainSec = Math.max(0, Math.round((offer.expiresAt - Date.now()) / 1000));
@@ -342,6 +369,7 @@ async function dispatchTool(name, args = {}) {
           : await callGatewayAdmin('POST', '/api/admin/tunnel', {
               action,
               mode: args.mode || 'quick',
+              provider: args.provider || 'auto',
               token: args.token || '',
               publicUrl: args.publicUrl || '',
             });

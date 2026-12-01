@@ -377,6 +377,7 @@ export class MobileRemoteGateway {
         } else if (action === 'start') {
           await this.tunnel.start({
             mode: body.mode || 'quick',
+            provider: body.provider || 'auto',
             localPort: this.dataState.port || this.dataPort,
             token: body.token || '',
             publicUrl: body.publicUrl || '',

@@ -1,6 +1,6 @@
 {
   "name": "antigravity-plugin-mobile-remote",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Zero-dependency scan-to-pair mobile remote access plugin for Google Antigravity: dual-plane LAN & Cloudflare Tunnel gateway, native MCP App desktop QR panel, live Context & Quota monitor, /compact, and Model + Effort switcher.",
   "type": "module",
   "private": false,
