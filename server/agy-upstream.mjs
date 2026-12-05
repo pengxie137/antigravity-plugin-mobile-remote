@@ -175,13 +175,30 @@ export function normalizeTranscriptStep(rawObj, fullObj = null) {
   if (type === 'SYSTEM_MESSAGE') {
     const raw = String(obj.content || '');
     const noticeMatch = raw.match(/\[Notice\]\s*([^\n<]+)/i);
-    if (!noticeMatch) return null;
-    return {
-      stepIndex,
-      kind: 'system',
-      createdAt,
-      text: noticeMatch[1].trim(),
-    };
+    if (noticeMatch) {
+      return {
+        stepIndex,
+        kind: 'system',
+        createdAt,
+        text: noticeMatch[1].trim(),
+      };
+    }
+    // Preserve messages delivered from mobile/external agentapi send-message across reloads
+    const msgMatch = raw.match(
+      /\[Message\][^\n]*\bsender=system\b[^\n]*\bpriority=MESSAGE_PRIORITY_HIGH\b[^\n]*\bcontent=([\s\S]*?)\s*(?:<\/SYSTEM_MESSAGE>|$)/i
+    );
+    if (msgMatch) {
+      const body = msgMatch[1].trim();
+      if (body && !/^Task id\s+"|^\[Notice\]/i.test(body)) {
+        return {
+          stepIndex,
+          kind: 'user',
+          createdAt,
+          text: body,
+        };
+      }
+    }
+    return null;
   }
 
   if (type === 'GENERIC') {
@@ -226,6 +243,59 @@ function findDefaultAgentApiExe() {
   return 'agentapi';
 }
 
+function isPidAlive(pid) {
+  const n = Number(pid || 0);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export function discoverLiveHubDaemon(appDataDir) {
+  if (!appDataDir) return null;
+  const daemonDir = path.join(appDataDir, 'daemon');
+  if (!fs.existsSync(daemonDir)) return null;
+  let files = [];
+  try {
+    files = fs
+      .readdirSync(daemonDir)
+      .filter((name) => /^hub_\d+\.json$/i.test(name))
+      .map((name) => {
+        const full = path.join(daemonDir, name);
+        try {
+          const st = fs.statSync(full);
+          return { full, mtimeMs: st.mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch {
+    return null;
+  }
+
+  for (const item of files.slice(0, 12)) {
+    const data = readJsonSafe(item.full, null);
+    const httpPort = Number(data?.httpPort || 0);
+    const pid = Number(data?.pid || 0);
+    const csrfToken = String(data?.csrfToken || '').trim();
+    if (!httpPort || !csrfToken || !pid) continue;
+    if (!isPidAlive(pid)) continue;
+    return {
+      lsAddress: `127.0.0.1:${httpPort}`,
+      csrfToken,
+      pid,
+      lsVersion: String(data?.lsVersion || ''),
+      sourceFile: item.full,
+    };
+  }
+  return null;
+}
+
 export class AntigravityUpstream {
   constructor({ env = process.env, sharedRuntimeDir = resolveSharedRuntimeDir(env), fetchImpl = fetch, execFileImpl = execFile } = {}) {
     this.env = env;
@@ -233,6 +303,25 @@ export class AntigravityUpstream {
     this.fetchImpl = fetchImpl;
     this.execFileImpl = execFileImpl;
     this.overrideRuntime = {};
+    this._hubCache = { checkedAt: 0, appDataDir: '', value: null };
+  }
+
+  invalidateRuntimeCache() {
+    this._hubCache = { checkedAt: 0, appDataDir: '', value: null };
+  }
+
+  _getLiveHubCached(appDataDir) {
+    const now = Date.now();
+    if (
+      this._hubCache.appDataDir === appDataDir &&
+      now - this._hubCache.checkedAt < 2500 &&
+      (!this._hubCache.value || isPidAlive(this._hubCache.value.pid))
+    ) {
+      return this._hubCache.value;
+    }
+    const found = discoverLiveHubDaemon(appDataDir);
+    this._hubCache = { checkedAt: now, appDataDir, value: found };
+    return found;
   }
 
   updateRuntime(patch = {}) {
@@ -243,12 +332,23 @@ export class AntigravityUpstream {
 
   getRuntimeInfo() {
     const saved = readJsonSafe(path.join(this.sharedRuntimeDir, 'ls-runtime.json'), {}) || {};
-    const lsAddress =
+    const appDataDir =
+      this.overrideRuntime.appDataDir ||
+      saved.appDataDir ||
+      resolveAppDataDir(this.env);
+
+    // Prefer live language_server daemon discovery (survives Antigravity desktop restarts automatically)
+    const liveHub = this._getLiveHubCached(appDataDir);
+
+    const rawLsAddress =
+      liveHub?.lsAddress ||
       this.overrideRuntime.lsAddress ||
       this.env.ANTIGRAVITY_LS_ADDRESS ||
       saved.lsAddress ||
       '';
+    const lsAddress = String(rawLsAddress).replace(/^localhost:/i, '127.0.0.1:');
     const csrfToken =
+      liveHub?.csrfToken ||
       this.overrideRuntime.csrfToken ||
       this.env.ANTIGRAVITY_CSRF_TOKEN ||
       saved.csrfToken ||
@@ -258,10 +358,6 @@ export class AntigravityUpstream {
       this.env.ANTIGRAVITY_AGENTAPI_EXE ||
       saved.agentApiExe ||
       findDefaultAgentApiExe();
-    const appDataDir =
-      this.overrideRuntime.appDataDir ||
-      saved.appDataDir ||
-      resolveAppDataDir(this.env);
     const projects = { ...(saved.projects && typeof saved.projects === 'object' ? saved.projects : {}) };
     const envPid = this.overrideRuntime.projectId || this.env.ANTIGRAVITY_PROJECT_ID || '';
     const envCwd = this.overrideRuntime.cwd || process.cwd();
@@ -311,7 +407,7 @@ export class AntigravityUpstream {
     }
   }
 
-  async callConversationRpc(method, body = {}) {
+  async callConversationRpc(method, body = {}, { _retried = false } = {}) {
     const rt = this.getRuntimeInfo();
     if (!rt.lsAddress || !rt.csrfToken) {
       throw new Error('Language Server 连接参数尚未就绪，请在 Antigravity 中触发任意对话或刷新面板');
@@ -337,9 +433,22 @@ export class AntigravityUpstream {
         throw new Error(`ConversationService/${method} 返回非 JSON (HTTP ${res.status}): ${text.slice(0, 180)}`);
       }
       if (!res.ok) {
+        if ((res.status === 401 || res.status === 403) && !_retried) {
+          this.invalidateRuntimeCache();
+          return this.callConversationRpc(method, body, { _retried: true });
+        }
         throw new Error(json?.message || `ConversationService/${method} 失败 (HTTP ${res.status})`);
       }
       return json;
+    } catch (err) {
+      if (!_retried) {
+        this.invalidateRuntimeCache();
+        const fresh = this.getRuntimeInfo();
+        if (fresh.lsAddress && (fresh.lsAddress !== rt.lsAddress || fresh.csrfToken !== rt.csrfToken)) {
+          return this.callConversationRpc(method, body, { _retried: true });
+        }
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -477,18 +586,43 @@ export class AntigravityUpstream {
     return this._decorateConversation(res?.conversation || res, rt);
   }
 
-  async sendMessageToConversation(conversationId, content, { title = '' } = {}) {
+  async sendMessageToConversation(conversationId, content, { title = '', projectId = null } = {}) {
     const cid = String(conversationId || '').trim();
     const text = String(content || '').trim();
     if (!SAFE_CID_RE.test(cid)) throw new Error('无效的 conversationId');
     if (!text) throw new Error('消息内容不能为空');
 
-    const rt = this.getRuntimeInfo();
+    let targetProjectId = projectId;
+    if (targetProjectId === null || targetProjectId === undefined) {
+      try {
+        const conv = await this.getConversation(cid);
+        targetProjectId = conv?.projectId || '';
+      } catch {
+        targetProjectId = '';
+      }
+    }
+
     const args = ['agentapi', 'send-message'];
     if (title) args.push(`--title=${String(title).slice(0, 80)}`);
     args.push(cid, text);
-    const stdout = await this._execAgentApi(args, rt);
-    return { ok: true, conversationId: cid, output: stdout.trim() };
+
+    const execOpts = {
+      conversationId: cid,
+      projectId: String(targetProjectId || ''),
+      explicitProject: true,
+    };
+
+    try {
+      const rt = this.getRuntimeInfo();
+      const stdout = await this._execAgentApi(args, rt, execOpts);
+      return { ok: true, conversationId: cid, output: stdout.trim() };
+    } catch (err) {
+      // If Antigravity LS restarted right before this send, refresh hub discovery and retry once
+      this.invalidateRuntimeCache();
+      const freshRt = this.getRuntimeInfo();
+      const stdout = await this._execAgentApi(args, freshRt, execOpts);
+      return { ok: true, conversationId: cid, output: stdout.trim() };
+    }
   }
 
   getConversationTelemetry(conversationId) {
@@ -567,13 +701,42 @@ export class AntigravityUpstream {
     };
   }
 
-  _execAgentApi(args, rt, projectId = '') {
+  _execAgentApi(args, rt, projectOrOpts = '') {
+    const opts =
+      typeof projectOrOpts === 'object' && projectOrOpts !== null
+        ? projectOrOpts
+        : { projectId: String(projectOrOpts || ''), explicitProject: false };
+
     return new Promise((resolve, reject) => {
       const env = { ...this.env };
+      // Strip inherited parent-conversation context and proxy vars so Go agentapi connects
+      // directly to loopback LS with the exact target conversation's project scope.
+      for (const k of [
+        'ANTIGRAVITY_TRAJECTORY_ID',
+        'ANTIGRAVITY_SOURCE_METADATA',
+        'ANTIGRAVITY_CONVERSATION_ID',
+        'ANTIGRAVITY_PROJECT_ID',
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+      ]) {
+        delete env[k];
+      }
+      env.NO_PROXY = '127.0.0.1,localhost,::1';
+      env.no_proxy = '127.0.0.1,localhost,::1';
+
       if (rt.lsAddress) env.ANTIGRAVITY_LS_ADDRESS = rt.lsAddress;
       if (rt.csrfToken) env.ANTIGRAVITY_CSRF_TOKEN = rt.csrfToken;
       if (rt.appDataDir) env.ANTIGRAVITY_APP_DATA_DIR = rt.appDataDir;
-      if (projectId || rt.lastProjectId) env.ANTIGRAVITY_PROJECT_ID = projectId || rt.lastProjectId;
+      if (opts.conversationId) env.ANTIGRAVITY_CONVERSATION_ID = String(opts.conversationId);
+
+      const resolvedPid = opts.explicitProject ? opts.projectId : opts.projectId || rt.lastProjectId;
+      if (resolvedPid && resolvedPid !== 'outside-of-project') {
+        env.ANTIGRAVITY_PROJECT_ID = resolvedPid;
+      }
 
       const exe = rt.agentApiExe || findDefaultAgentApiExe();
       const finalArgs = path.basename(exe).toLowerCase().startsWith('agentapi') ? args.slice(1) : args;
@@ -583,11 +746,20 @@ export class AntigravityUpstream {
         finalArgs,
         { env, timeout: 10_000, windowsHide: true, maxBuffer: 1024 * 1024 },
         (err, stdout, stderr) => {
+          const outText = String(stdout || '').trim();
+          const errText = String(stderr || '').trim();
           if (err) {
-            reject(new Error((stderr || err.message || 'agentapi 调用失败').trim()));
+            let parsedErr = '';
+            if (outText.startsWith('{')) {
+              try {
+                const j = JSON.parse(outText);
+                if (j?.error) parsedErr = String(j.error);
+              } catch {}
+            }
+            reject(new Error((parsedErr || errText || err.message || 'agentapi 调用失败').trim()));
             return;
           }
-          resolve(String(stdout || ''));
+          resolve(outText);
         }
       );
     });

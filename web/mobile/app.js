@@ -597,6 +597,13 @@
       const existingIdx = state.entries.findIndex((e) => e.stepIndex === item.stepIndex && e.kind === item.kind);
       if (existingIdx >= 0) {
         state.entries[existingIdx] = item;
+      } else if (item.kind === 'user') {
+        const optIdx = state.entries.findIndex((e) => e.optimistic && e.kind === 'user' && e.text === item.text);
+        if (optIdx >= 0) {
+          state.entries[optIdx] = item;
+        } else {
+          state.entries.push(item);
+        }
       } else {
         state.entries.push(item);
       }
@@ -749,6 +756,7 @@
       state.entries.push({
         stepIndex: Date.now(),
         kind: 'user',
+        optimistic: true,
         createdAt: new Date().toISOString(),
         text,
       });

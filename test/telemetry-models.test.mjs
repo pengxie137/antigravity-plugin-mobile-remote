@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { AntigravityUpstream } from '../server/agy-upstream.mjs';
+import { AntigravityUpstream, discoverLiveHubDaemon, normalizeTranscriptStep } from '../server/agy-upstream.mjs';
 import { MobileRemoteGateway } from '../server/gateway.mjs';
 import {
   parseModelDisplay,
@@ -246,6 +246,76 @@ test('Telemetry, Quota, /compact & Context-Carryover Model Switch over WebSocket
     ws.close();
   } finally {
     await gw.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('discoverLiveHubDaemon, isolated agentapi env & mobile SYSTEM_MESSAGE transcript normalization', async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hub-test-'));
+  try {
+    const appDataDir = path.join(rootDir, 'appdata');
+    const daemonDir = path.join(appDataDir, 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+
+    // Stale dead PID file + live current process PID file
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_11111.json'),
+      JSON.stringify({ pid: 99999999, httpPort: 11111, csrfToken: 'stale-tok' }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_22222.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 22222, csrfToken: 'live-tok', lsVersion: '2.37.0' }),
+      'utf8'
+    );
+
+    const live = discoverLiveHubDaemon(appDataDir);
+    assert.ok(live);
+    assert.equal(live.lsAddress, '127.0.0.1:22222');
+    assert.equal(live.csrfToken, 'live-tok');
+
+    const capturedEnvs = [];
+    const upstream = new AntigravityUpstream({
+      env: {
+        ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+        ANTIGRAVITY_PROJECT_ID: 'stale-proj',
+        ANTIGRAVITY_TRAJECTORY_ID: 'stale-traj',
+        HTTP_PROXY: 'http://127.0.0.1:7897',
+      },
+      sharedRuntimeDir: path.join(rootDir, 'state'),
+      execFileImpl: (_exe, _args, opts, cb) => {
+        capturedEnvs.push(opts.env);
+        cb(null, '{"response":{"sendMessage":{}}}', '');
+      },
+    });
+
+    // In-project send passes exact projectId & strips stale trajectory/proxy vars
+    await upstream.sendMessageToConversation('11111111-2222-3333-4444-555555555555', 'hello', {
+      projectId: 'target-proj-1',
+    });
+    assert.equal(capturedEnvs[0].ANTIGRAVITY_LS_ADDRESS, '127.0.0.1:22222');
+    assert.equal(capturedEnvs[0].ANTIGRAVITY_CSRF_TOKEN, 'live-tok');
+    assert.equal(capturedEnvs[0].ANTIGRAVITY_CONVERSATION_ID, '11111111-2222-3333-4444-555555555555');
+    assert.equal(capturedEnvs[0].ANTIGRAVITY_PROJECT_ID, 'target-proj-1');
+    assert.equal(capturedEnvs[0].ANTIGRAVITY_TRAJECTORY_ID, undefined);
+    assert.equal(capturedEnvs[0].HTTP_PROXY, undefined);
+
+    // Outside-of-project send leaves ANTIGRAVITY_PROJECT_ID unset
+    await upstream.sendMessageToConversation('11111111-2222-3333-4444-555555555555', 'hi', {
+      projectId: '',
+    });
+    assert.equal(capturedEnvs[1].ANTIGRAVITY_PROJECT_ID, undefined);
+
+    // Mobile-delivered SYSTEM_MESSAGE normalizes back into a persistent user bubble
+    const norm = normalizeTranscriptStep({
+      step_index: 5,
+      type: 'SYSTEM_MESSAGE',
+      content:
+        'The following is a <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T16:46:10Z sender=system priority=MESSAGE_PRIORITY_HIGH content=手机发来的指令\n</SYSTEM_MESSAGE>',
+    });
+    assert.equal(norm?.kind, 'user');
+    assert.equal(norm?.text, '手机发来的指令');
+  } finally {
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });

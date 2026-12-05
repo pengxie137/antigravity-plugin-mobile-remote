@@ -178,6 +178,7 @@ export class MobileRemoteGateway {
   _reapPriorGatewayInstance() {
     const dirs = [this.stateDir, this.sharedRuntimeDir];
     const seenPids = new Set();
+    let reapedAny = false;
     for (const dir of dirs) {
       const ep = readJsonSafe(path.join(dir, 'gateway-endpoint.json'), null);
       const pid = Number(ep?.pid || 0);
@@ -192,21 +193,30 @@ export class MobileRemoteGateway {
             stdio: ['ignore', 'pipe', 'ignore'],
             timeout: 2000,
           });
-          if (/\bnode(?:\.exe)?\b/i.test(out)) process.kill(pid);
+          if (/\bnode(?:\.exe)?\b/i.test(out)) {
+            process.kill(pid);
+            reapedAny = true;
+          }
         } else {
           const out = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
             timeout: 2000,
           });
-          if (/\bnode\b/i.test(out)) process.kill(pid, 'SIGTERM');
+          if (/\bnode\b/i.test(out)) {
+            process.kill(pid, 'SIGTERM');
+            reapedAny = true;
+          }
         }
       } catch {}
     }
+    return reapedAny;
   }
 
   async start({ restoreTunnel = true } = {}) {
-    this._reapPriorGatewayInstance();
+    if (this._reapPriorGatewayInstance()) {
+      await new Promise((r) => setTimeout(r, 400));
+    }
     await this._startAdminServer();
     await this._startDataServer(this.bindMode, this.dataPort);
     this._writeEndpointDiscovery();
@@ -263,7 +273,17 @@ export class MobileRemoteGateway {
       this.dataServer = await tryListen(preferredPort);
     } catch (err) {
       if (err?.code === 'EADDRINUSE' && preferredPort !== 0) {
-        this.dataServer = await tryListen(0);
+        await new Promise((r) => setTimeout(r, 300));
+        try {
+          this.dataServer = await tryListen(preferredPort);
+        } catch (err2) {
+          if (err2?.code === 'EADDRINUSE') {
+            this.dataServer = await tryListen(0);
+          } else {
+            this.dataState = { listening: false, host, port: 0, error: err2.message };
+            return;
+          }
+        }
       } else {
         this.dataState = { listening: false, host, port: 0, error: err.message };
         return;
@@ -875,6 +895,7 @@ export class MobileRemoteGateway {
         }
         const res = await this.upstream.sendMessageToConversation(cid, params.text || '', {
           title: params.title || '',
+          projectId: conv?.projectId || '',
         });
         this.pairing.audit('session_send', { deviceId, conversationId: cid });
         setTimeout(() => this.transcriptHub.nudgeConversation(cid), 350).unref?.();
