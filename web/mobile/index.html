@@ -64,7 +64,8 @@
       <div id="conv-list" class="conv-list"></div>
 
       <div class="drawer-footer">
-        <button id="btn-drawer-quota" class="footer-chip">📊 配额</button>
+        <button id="btn-drawer-quota" class="footer-chip">📊 监控</button>
+        <button id="btn-drawer-git" class="footer-chip">🔀 Git</button>
         <button id="btn-toggle-notify" class="footer-chip">🔔 提醒: 关</button>
         <button id="btn-toggle-theme" class="footer-chip">🌓 主题</button>
         <button id="btn-logout" class="footer-chip danger">断开</button>
@@ -81,6 +82,9 @@
         </div>
         <div class="topbar-right">
           <span id="run-state-pill" class="state-pill idle">空闲</span>
+          <button id="btn-open-git" class="artifact-btn hidden" aria-label="查看 Git 改动">
+            🔀 <span id="git-count">0</span>
+          </button>
           <button id="btn-open-artifacts" class="artifact-btn hidden" aria-label="查看文档与产物">
             📄 <span id="artifact-count">0</span>
           </button>
@@ -179,18 +183,7 @@
         <label class="field-label">推理模型与思考档位</label>
         <select id="new-chat-model" class="field-select">
           <option value="gemini-4-carbon-medium" selected>Gemini 4 Carbon (Medium)</option>
-          <option value="gemini-4-carbon-high">Gemini 4 Carbon (High)</option>
           <option value="gemini-4-neon-medium">Gemini 4 Neon (Medium)</option>
-          <option value="gemini-4-neon-high">Gemini 4 Neon (High)</option>
-          <option value="gemini-4-neon-xhigh">Gemini 4 Neon (Extra)</option>
-          <option value="gemini-4-hydrogen-tiered-high">Gemini 4 Hydrogen (High)</option>
-          <option value="gemini-4-hydrogen-tiered-medium">Gemini 4 Hydrogen (Medium)</option>
-          <option value="gemini-pro-orchestrator">Orchestrator (Auto Planner + Executor)</option>
-          <option value="claude-opus-5-5-high">Claude Opus 5.5 (High)</option>
-          <option value="claude-opus-5-5-medium">Claude Opus 5.5 (Medium)</option>
-          <option value="claude-sonnet-5-5-high">Claude Sonnet 5.5 (High)</option>
-          <option value="pro">Pro (通用高阶档位)</option>
-          <option value="flash">Flash (通用高速档位)</option>
         </select>
 
         <label class="field-label">对话标题 (可选)</label>
@@ -236,67 +229,111 @@
     </div>
   </div>
 
-  <!-- Modal 4: Context & Antigravity Quota Monitor Sheet -->
+  <!-- Modal 4: Tabbed Studio Monitor & Quota Sheet -->
   <div id="telemetry-modal" class="sheet-modal hidden">
     <div class="sheet-card telemetry-sheet-card">
       <div class="sheet-head">
-        <h3>上下文与额度监控</h3>
+        <h3>Studio 监控与配额</h3>
         <div style="display:flex;gap:4px">
-          <button id="btn-refresh-telemetry" class="icon-btn" title="刷新配额与上下文">↻</button>
+          <button id="btn-refresh-telemetry" class="icon-btn" title="刷新配额与 Studio 状态">↻</button>
           <button class="icon-btn" data-close-modal="telemetry-modal">✕</button>
         </div>
       </div>
+      <div id="telemetry-tabs" class="sheet-tabs" role="tablist">
+        <button type="button" id="tab-ctx" class="sheet-tab active" data-tm-tab="ctx" role="tab" aria-selected="true">📊 上下文与配额</button>
+        <button type="button" id="tab-studio" class="sheet-tab" data-tm-tab="studio" role="tab" aria-selected="false">✦ Studio · 锚点与工作树</button>
+      </div>
       <div class="sheet-body telemetry-body">
-        <!-- Context Section -->
-        <section id="ctx-panel-card" class="mon-card">
-          <div class="mon-hdr">
-            <span class="mon-title">Context</span>
-            <span class="mon-summary"><strong id="ctx-used-pct" class="ctx-pct-val">0% used</strong> <span id="ctx-used-ratio" class="mon-dim">0 / 512k</span></span>
-          </div>
-          <div class="ctx-bar-track">
-            <div id="ctx-bar-cached" class="ctx-bar-seg cached" style="width:0%"></div>
-            <div id="ctx-bar-uncached" class="ctx-bar-seg uncached" style="width:0%"></div>
-          </div>
-          <div class="ctx-legend-list">
-            <div class="ctx-leg-row">
-              <span><i class="leg-sq cached"></i>Cached context</span>
-              <span><strong id="ctx-val-cached">0</strong> <em id="ctx-pct-cached">0%</em></span>
+        <div id="tm-tab-ctx" class="tm-tab-pane">
+          <!-- Context Section -->
+          <section id="ctx-panel-card" class="mon-card">
+            <div class="mon-hdr">
+              <span class="mon-title">Context</span>
+              <span class="mon-summary"><strong id="ctx-used-pct" class="ctx-pct-val">0% used</strong> <span id="ctx-used-ratio" class="mon-dim">0 / 512k</span></span>
             </div>
-            <div class="ctx-leg-row">
-              <span><i class="leg-sq uncached"></i>Uncached context</span>
-              <span><strong id="ctx-val-uncached">0</strong> <em id="ctx-pct-uncached">0%</em></span>
+            <div class="ctx-bar-track">
+              <div id="ctx-bar-cached" class="ctx-bar-seg cached" style="width:0%"></div>
+              <div id="ctx-bar-uncached" class="ctx-bar-seg uncached" style="width:0%"></div>
             </div>
-            <div class="ctx-leg-row">
-              <span><i class="leg-sq free"></i>Free space</span>
-              <span><strong id="ctx-val-free">512k</strong> <em id="ctx-pct-free">100%</em></span>
+            <div class="ctx-legend-list">
+              <div class="ctx-leg-row">
+                <span><i class="leg-sq cached"></i>Cached context</span>
+                <span><strong id="ctx-val-cached">0</strong> <em id="ctx-pct-cached">0%</em></span>
+              </div>
+              <div class="ctx-leg-row">
+                <span><i class="leg-sq uncached"></i>Uncached context</span>
+                <span><strong id="ctx-val-uncached">0</strong> <em id="ctx-pct-uncached">0%</em></span>
+              </div>
+              <div class="ctx-leg-row">
+                <span><i class="leg-sq free"></i>Free space</span>
+                <span><strong id="ctx-val-free">512k</strong> <em id="ctx-pct-free">100%</em></span>
+              </div>
             </div>
-          </div>
-          <div class="ctx-divider"></div>
-          <div class="ctx-stat-row">
-            <span class="mon-dim">Prompt cache</span>
-            <span><strong id="ctx-cache-hit" style="color:#38bdf8">0%</strong> · <span id="ctx-cache-avg" class="mon-dim">avg 0%</span></span>
-          </div>
-          <div class="ctx-stat-row">
-            <span class="mon-dim">Output split</span>
-            <strong id="ctx-out-split">Think 0 · Resp 0</strong>
-          </div>
-          <div class="ctx-footer-row">
-            <span id="ctx-turns-calls" class="mon-dim">0 turns · 0 calls</span>
-            <button type="button" id="btn-trigger-compact" class="btn-compact-gold">⤬ Compact</button>
-          </div>
-        </section>
+            <div class="ctx-divider"></div>
+            <div class="ctx-stat-row">
+              <span class="mon-dim">Prompt cache</span>
+              <span><strong id="ctx-cache-hit" style="color:#38bdf8">0%</strong> · <span id="ctx-cache-avg" class="mon-dim">avg 0%</span></span>
+            </div>
+            <div class="ctx-stat-row">
+              <span class="mon-dim">Output split</span>
+              <strong id="ctx-out-split">Think 0 · Resp 0</strong>
+            </div>
+            <div class="ctx-footer-row">
+              <span id="ctx-turns-calls" class="mon-dim">0 turns · 0 calls</span>
+              <button type="button" id="btn-trigger-compact" class="btn-compact-gold">⤬ Compact</button>
+            </div>
+          </section>
 
-        <!-- Antigravity Quota Section -->
-        <section class="mon-card">
-          <div class="mon-hdr">
-            <div style="display:flex;align-items:center;gap:8px">
-              <span class="mon-title">Antigravity</span>
-              <span id="quota-tier-badge" class="plan-tier-pill">Plan</span>
+          <!-- Antigravity & Codex Quota Section -->
+          <section class="mon-card">
+            <div class="mon-hdr">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="mon-title">Antigravity</span>
+                <span id="quota-tier-badge" class="plan-tier-pill">Plan</span>
+              </div>
+              <span id="quota-updated-time" class="mon-dim" style="font-size:11px"></span>
             </div>
-            <span id="quota-updated-time" class="mon-dim" style="font-size:11px"></span>
-          </div>
-          <div id="quota-pools-container" class="quota-pools"></div>
-        </section>
+            <div id="quota-pools-container" class="quota-pools"></div>
+          </section>
+        </div>
+
+        <div id="tm-tab-studio" class="tm-tab-pane hidden">
+          <!-- AGY Studio Status Card -->
+          <section id="studio-status-card" class="mon-card">
+            <div class="mon-hdr">
+              <div style="display:flex;align-items:center;gap:7px">
+                <span class="mon-title">✦ AGY Studio</span>
+                <span id="studio-version-badge" class="plan-tier-pill hidden"></span>
+              </div>
+              <span id="studio-conn-badge" class="studio-conn-badge standalone">独立模式</span>
+            </div>
+            <div id="studio-status-body" class="studio-kv-list">
+              <div class="studio-empty">正在读取 AGY Studio 状态...</div>
+            </div>
+          </section>
+
+          <!-- Task Lineage Milestones & Session Anchors Card -->
+          <section id="studio-lineage-card" class="mon-card">
+            <div class="mon-hdr">
+              <span class="mon-title">🧭 Task Lineage · 里程碑与锚点</span>
+              <span id="studio-lineage-count" class="plan-tier-pill">0</span>
+            </div>
+            <div id="studio-lineage-body" class="studio-section-body">
+              <div class="studio-empty">暂无阶段里程碑或会话锚点</div>
+            </div>
+          </section>
+
+          <!-- Git Worktrees Card -->
+          <section id="studio-worktrees-card" class="mon-card">
+            <div class="mon-hdr">
+              <span class="mon-title">🌳 Git Worktrees</span>
+              <span id="studio-wt-count" class="plan-tier-pill">0</span>
+            </div>
+            <div id="studio-worktrees-body" class="studio-section-body">
+              <div class="studio-empty">未检测到 Git Worktrees</div>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   </div>
@@ -328,6 +365,32 @@
           <button type="button" id="btn-switch-now" class="btn-ghost btn-block">⚡ 立即携当前上下文切到此模型续聊</button>
           <button type="button" id="btn-cancel-switch" class="btn-ghost btn-block hidden" style="color:var(--warning)">取消待切换状态</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 6: Git Status & Colorized Diff Viewer Sheet -->
+  <div id="git-modal" class="sheet-modal full-sheet hidden">
+    <div class="sheet-card full-card git-sheet-card">
+      <div class="sheet-head">
+        <h3>Git 状态与 Diff</h3>
+        <div style="display:flex;gap:4px">
+          <button id="btn-refresh-git" class="icon-btn" title="刷新 Git 状态">↻</button>
+          <button class="icon-btn" data-close-modal="git-modal">✕</button>
+        </div>
+      </div>
+      <div id="git-meta-bar" class="git-meta-bar">
+        <span id="git-branch-pill" class="git-branch-pill">🌿 --</span>
+        <span id="git-sync-pill" class="git-sync-pill hidden"></span>
+        <span id="git-summary-text" class="git-summary-text"></span>
+      </div>
+      <div id="git-files-list" class="git-files-list"></div>
+      <div class="git-diff-bar">
+        <span id="git-diff-path" class="git-diff-path">选择上方改动文件查看 Diff</span>
+        <button type="button" id="btn-copy-git-diff" class="copy-code-btn hidden">📋 复制 Diff</button>
+      </div>
+      <div id="git-diff-viewer" class="git-diff-viewer">
+        <div class="git-empty-hint">点击上方改动文件以加载差异详情</div>
       </div>
     </div>
   </div>

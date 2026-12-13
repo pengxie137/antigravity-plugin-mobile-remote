@@ -34,6 +34,11 @@
     actionTargetConv: null,
     telemetry: null,
     quota: null,
+    studioOverview: null,
+    telemetryTab: 'ctx',
+    gitStatus: null,
+    gitSelectedPath: '',
+    gitDiffText: '',
     modelCatalog: [],
     pickerFamilyId: 'gemini-4-carbon',
     pickerTier: 'medium',
@@ -42,6 +47,7 @@
     notifyEnabled: localStorage.getItem('agy_notify') === '1',
     ws: null,
     wsConnected: false,
+    lastEventSeq: 0,
     rpcSeq: 1,
     pendingRpc: new Map(),
     reconnectTimer: null,
@@ -212,8 +218,17 @@
   function connectWebSocket() {
     clearTimeout(state.reconnectTimer);
     if (state.ws) {
-      try { state.ws.close(); } catch {}
+      const old = state.ws;
       state.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onclose = null;
+      old.onerror = null;
+      for (const p of state.pendingRpc.values()) {
+        p.reject(new Error('正在重连服务器...'));
+      }
+      state.pendingRpc.clear();
+      try { old.close(); } catch {}
     }
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -223,6 +238,7 @@
     state.ws = ws;
 
     ws.onopen = async () => {
+      if (state.ws !== ws) return;
       state.wsConnected = true;
       updateConnBadge(true);
       try {
@@ -232,7 +248,10 @@
         renderProjectSelectors();
         rpcCall('telemetry.get', { conversationId: state.activeConvId || '' })
           .then((tm) => {
-            if (tm.models?.families) state.modelCatalog = tm.models.families;
+            if (tm.models?.families) {
+              state.modelCatalog = tm.models.families;
+              syncNewChatModelOptions();
+            }
             if (tm.quota) state.quota = tm.quota;
             if (tm.telemetry) state.telemetry = tm.telemetry;
             renderCapsules();
@@ -240,7 +259,26 @@
           .catch(() => {});
         await refreshConversationList();
         if (state.activeConvId) {
-          await openConversation(state.activeConvId, { silentError: true });
+          if (state.entries.length > 0 && state.activeConv?.id === state.activeConvId) {
+            try {
+              const subRes = await rpcCall('session.subscribe', {
+                conversationId: state.activeConvId,
+                sinceSeq: state.lastEventSeq || 0,
+              });
+              if (subRes?.latestSeq !== undefined) {
+                state.lastEventSeq = Math.max(state.lastEventSeq || 0, Number(subRes.latestSeq || 0));
+              }
+              if (subRes?.needsResync || subRes?.gap || subRes?.replayTruncated) {
+                await openConversation(state.activeConvId, { silentError: true });
+              } else {
+                refreshGitStatus(true).catch(() => {});
+              }
+            } catch {
+              await openConversation(state.activeConvId, { silentError: true });
+            }
+          } else {
+            await openConversation(state.activeConvId, { silentError: true });
+          }
         } else if (state.conversations.length > 0) {
           await openConversation(state.conversations[0].id, { silentError: true });
         }
@@ -248,6 +286,7 @@
     };
 
     ws.onmessage = (ev) => {
+      if (state.ws !== ws) return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.t === 'res') {
@@ -257,11 +296,16 @@
         if (msg.ok) pending.resolve(msg.r);
         else pending.reject(new Error(msg.e?.msg || '请求失败'));
       } else if (msg.t === 'evt') {
-        handleServerEvent(msg.e, msg.d || {});
+        const payload = msg.d && typeof msg.d === 'object' ? msg.d : {};
+        if (msg.seq !== undefined && payload.seq === undefined) {
+          payload.seq = msg.seq;
+        }
+        handleServerEvent(msg.e, payload);
       }
     };
 
     ws.onclose = (ev) => {
+      if (state.ws !== ws) return;
       state.wsConnected = false;
       updateConnBadge(false);
       for (const p of state.pendingRpc.values()) {
@@ -304,6 +348,7 @@
 
   // ---------- Server Push Events ----------
   function handleServerEvent(event, data) {
+    state.lastEventSeq = Math.max(state.lastEventSeq || 0, Number(data?.seq || 0));
     if (event === 'auth.revoked') {
       showPairingView('电脑端已断开远程访问');
       return;
@@ -348,6 +393,7 @@
         renderTopbar();
         if (prev === 'RUN_STATE_RUNNING' && data.runState === 'RUN_STATE_IDLE') {
           notifyTurnFinished(state.activeConv.title);
+          refreshGitStatus(true).catch(() => {});
         }
       }
       return;
@@ -356,6 +402,7 @@
       refreshConversationList().catch(() => {});
       if (data.conversationId === state.activeConvId) {
         notifyTurnFinished(state.activeConv?.title || '当前对话');
+        refreshGitStatus(true).catch(() => {});
       }
     }
   }
@@ -393,6 +440,7 @@
       applyPolicy(data.policy);
       state.projects = data.upstream?.projects || [];
       showAppView();
+      syncNewChatModelOptions();
       renderCapsules();
       renderProjectSelectors();
       connectWebSocket();
@@ -531,8 +579,10 @@
 
   async function openConversation(cid, { silentError = false } = {}) {
     if (!cid) return;
-    if (state.activeConvId && state.activeConvId !== cid) {
+    const isSwitching = state.activeConvId && state.activeConvId !== cid;
+    if (isSwitching) {
       rpcCall('session.unsubscribe', { conversationId: state.activeConvId }).catch(() => {});
+      state.lastEventSeq = 0;
     }
     state.activeConvId = cid;
     localStorage.setItem('agy_active_cid', cid);
@@ -548,11 +598,19 @@
       state.artifacts = res.artifacts || [];
       state.telemetry = res.telemetry || null;
       state.pendingSwitchModelId = '';
+      state.gitStatus = null;
+      state.gitSelectedPath = '';
+      state.gitDiffText = '';
+      if (res.latestSeq !== undefined || res.seq !== undefined) {
+        state.lastEventSeq = Number(res.latestSeq ?? res.seq ?? 0);
+      }
+      $('git-count').textContent = '0';
       renderTopbar();
       renderCapsules();
       renderArtifactIndicators();
       renderMessages();
       scrollToBottom(true);
+      refreshGitStatus(true).catch(() => {});
     } catch (err) {
       if (!silentError) showToast(err.message);
     }
@@ -617,6 +675,7 @@
       $('active-conv-sub').textContent = '右滑屏幕呼出会话抽屉';
       $('run-state-pill').textContent = '空闲';
       $('run-state-pill').className = 'state-pill idle';
+      $('btn-open-git').classList.add('hidden');
       return;
     }
     $('active-conv-title').textContent = c.title;
@@ -628,6 +687,7 @@
     const pill = $('run-state-pill');
     pill.textContent = running ? '⚡ 执行中' : '就绪';
     pill.className = `state-pill ${running ? 'running' : 'idle'}`;
+    $('btn-open-git').classList.remove('hidden');
   }
 
   function renderArtifactIndicators() {
@@ -721,8 +781,9 @@
 
     if (!state.activeConvId) {
       $('new-chat-prompt').value = text;
+      syncNewChatModelOptions();
       if (state.preferredNewModelId) {
-        $('new-chat-model').value = state.preferredNewModelId;
+        ensureOptionInNewChatSelect(state.preferredNewModelId);
       }
       $('new-chat-modal').classList.remove('hidden');
       return;
@@ -743,6 +804,7 @@
           conversationId: state.activeConvId,
           model: targetModel,
           prompt: text,
+          clientMsgId: crypto.randomUUID(),
         });
         await refreshConversationList();
         if (swRes.conversation?.id) {
@@ -768,10 +830,20 @@
       $('composer-input').value = '';
       $('composer-input').style.height = 'auto';
 
+      const sendKey = `${state.activeConvId}\0${text}`;
+      if (state.pendingSendKey !== sendKey || !state.pendingSendMsgId) {
+        state.pendingSendKey = sendKey;
+        state.pendingSendMsgId = crypto.randomUUID();
+      }
+      const clientMsgId = state.pendingSendMsgId;
+
       await rpcCall('session.send', {
         conversationId: state.activeConvId,
         text,
+        clientMsgId,
       });
+      state.pendingSendKey = '';
+      state.pendingSendMsgId = '';
       showToast('已发送至 Antigravity');
     } catch (err) {
       showToast(`发送失败: ${err.message}`);
@@ -818,6 +890,7 @@
   }
 
   // ---------- Telemetry Capsules, Context/Quota Sheet & Model Switcher ----------
+  // Slim fallback catalog used briefly before `telemetry.get` hydrates `state.modelCatalog` from backend `models.list`.
   const DEFAULT_MODEL_FAMILIES = [
     {
       id: 'gemini-4-carbon',
@@ -846,74 +919,43 @@
       ],
       defaultTier: 'medium',
     },
-    {
-      id: 'gemini-4-hydrogen',
-      name: 'Gemini 4 Hydrogen',
-      shortName: 'Hydrogen',
-      color: '#06b6d4',
-      description: '高速高性价比主力编码模型',
-      efforts: [
-        { tier: 'low', label: 'Low', modelId: 'gemini-4-hydrogen-tiered-low' },
-        { tier: 'medium', label: 'Medium', modelId: 'gemini-4-hydrogen-tiered-medium' },
-        { tier: 'high', label: 'High', modelId: 'gemini-4-hydrogen-tiered-high' },
-        { tier: 'xhigh', label: 'Extra', modelId: 'gemini-4-hydrogen-tiered-xhigh' },
-      ],
-      defaultTier: 'high',
-    },
-    {
-      id: 'orchestrator',
-      name: 'Orchestrator',
-      shortName: 'Orchestrator',
-      color: '#8b5cf6',
-      description: '自动协同旗舰规划器与高速执行器',
-      efforts: [{ tier: '', label: 'Auto', modelId: 'gemini-pro-orchestrator' }],
-      defaultTier: '',
-    },
-    {
-      id: 'claude-opus-5-5',
-      name: 'Claude Opus 5.5',
-      shortName: 'Opus 5.5',
-      color: '#e07b53',
-      description: 'Anthropic 旗舰深度思考与代码审查模型',
-      efforts: [
-        { tier: 'low', label: 'Low', modelId: 'claude-opus-5-5-low' },
-        { tier: 'medium', label: 'Medium', modelId: 'claude-opus-5-5-medium' },
-        { tier: 'high', label: 'High', modelId: 'claude-opus-5-5-high' },
-      ],
-      defaultTier: 'high',
-    },
-    {
-      id: 'claude-sonnet-5-5',
-      name: 'Claude Sonnet 5.5',
-      shortName: 'Sonnet 5.5',
-      color: '#f97316',
-      description: 'Anthropic 均衡编码与快速迭代模型',
-      efforts: [
-        { tier: 'low', label: 'Low', modelId: 'claude-sonnet-5-5-low' },
-        { tier: 'medium', label: 'Medium', modelId: 'claude-sonnet-5-5-medium' },
-        { tier: 'high', label: 'High', modelId: 'claude-sonnet-5-5-high' },
-      ],
-      defaultTier: 'medium',
-    },
-    {
-      id: 'tier-aliases',
-      name: '通用档位别名 (Aliases)',
-      shortName: 'Alias',
-      color: '#10b981',
-      description: '自动映射到当前账号对应档位的可用模型',
-      efforts: [
-        { tier: 'flash_lite', label: 'Flash Lite', modelId: 'flash_lite' },
-        { tier: 'flash', label: 'Flash', modelId: 'flash' },
-        { tier: 'pro', label: 'Pro', modelId: 'pro' },
-      ],
-      defaultTier: 'pro',
-    },
   ];
 
   function getModelFamilies() {
     return Array.isArray(state.modelCatalog) && state.modelCatalog.length > 0
       ? state.modelCatalog
       : DEFAULT_MODEL_FAMILIES;
+  }
+
+  function syncNewChatModelOptions() {
+    const sel = $('new-chat-model');
+    if (!sel) return;
+    const families = getModelFamilies();
+    const prevVal = sel.value || '';
+    const options = [];
+    for (const fam of families) {
+      for (const ef of fam.efforts || []) {
+        if (!ef?.modelId) continue;
+        const label = ef.tier ? `${fam.name} (${ef.label})` : fam.name;
+        options.push(`<option value="${escapeHtml(ef.modelId)}">${escapeHtml(label)}</option>`);
+      }
+    }
+    if (!options.length) return;
+    sel.innerHTML = options.join('');
+
+    const validValues = new Set([...sel.options].map((o) => o.value));
+    if (state.preferredNewModelId && validValues.has(state.preferredNewModelId)) {
+      sel.value = state.preferredNewModelId;
+    } else if (prevVal && validValues.has(prevVal)) {
+      sel.value = prevVal;
+    } else {
+      const firstFam = families[0];
+      const defEff =
+        firstFam?.efforts?.find((e) => e.tier === firstFam.defaultTier) || firstFam?.efforts?.[0];
+      if (defEff?.modelId && validValues.has(defEff.modelId)) {
+        sel.value = defEff.modelId;
+      }
+    }
   }
 
   function resolveModelBadge(rawOrObj) {
@@ -1113,10 +1155,13 @@
     const canCompact = Boolean(state.activeConvId) && state.policy.accessMode !== 'readonly';
     $('btn-trigger-compact').classList.toggle('hidden', !canCompact);
 
-    // Antigravity Dual-Pool Quota
+    // Antigravity & Codex 3-Pool Quota
     const q = state.quota;
     const poolsEl = $('quota-pools-container');
-    if (!q || !q.available) {
+    const hasAnyQuota = Boolean(
+      q && (q.available || q.gemini?.fiveHour || q.claude?.fiveHour || q.codex?.fiveHour || q.codex?.weekly)
+    );
+    if (!hasAnyQuota) {
       $('quota-tier-badge').textContent = 'Quota';
       $('quota-updated-time').textContent = '';
       poolsEl.innerHTML = `<div style="padding:12px 4px;color:#9ca3af;font-size:12.5px">暂未读取到本机配额快照（请确认电脑端 Antigravity 已登录并生成配额状态）</div>`;
@@ -1126,12 +1171,19 @@
     $('quota-tier-badge').textContent = q.tierName || 'Antigravity';
     $('quota-updated-time').textContent = q.updatedAt ? `更新于 ${formatRelTime(q.updatedAt)}` : '';
 
-    const items = [
+    const rawItems = [
       { label: 'Gemini · 5h', dot: '#3b82f6', cls: 'gemini', win: q.gemini?.fiveHour, weekly: false },
       { label: 'Gemini · Weekly', dot: '#3b82f6', cls: 'gemini', win: q.gemini?.weekly, weekly: true },
       { label: 'Claude / GPT · 5h', dot: '#e07b53', cls: 'claude', win: q.claude?.fiveHour, weekly: false },
       { label: 'Claude / GPT · Weekly', dot: '#e07b53', cls: 'claude', win: q.claude?.weekly, weekly: true },
-    ].filter((it) => it.win);
+    ];
+    if (q.codex) {
+      rawItems.push(
+        { label: 'Codex · 5h', dot: '#10b981', cls: 'codex', win: q.codex?.fiveHour, weekly: false },
+        { label: 'Codex · Weekly', dot: '#10b981', cls: 'codex', win: q.codex?.weekly, weekly: true }
+      );
+    }
+    const items = rawItems.filter((it) => it.win);
 
     poolsEl.innerHTML = items
       .map((it) => {
@@ -1145,6 +1197,8 @@
           typeof it.win.pacePct === 'number'
             ? `<div class="pace-track"><div class="pace-line"></div><span class="pace-tick" style="left:${it.win.pacePct}%"></span></div>`
             : `<div class="pace-track"><div class="pace-line"></div></div>`;
+        const resetSec =
+          it.win.resetSec || (it.win.resetAt ? Math.floor(Date.parse(it.win.resetAt) / 1000) : 0);
 
         return `<div class="quota-box">
           <div class="quota-top">
@@ -1153,16 +1207,273 @@
           </div>
           <div class="quota-segs">${segHtml}</div>
           ${paceHtml}
-          <div class="quota-reset">${escapeHtml(formatQuotaReset(it.win.resetSec, it.weekly))}</div>
+          <div class="quota-reset">${escapeHtml(formatQuotaReset(resetSec, it.weekly))}</div>
         </div>`;
       })
       .join('');
   }
 
+  function pathBasename(rawPath) {
+    const clean = String(rawPath || '').replace(/[\\/]+$/, '');
+    if (!clean) return '';
+    const parts = clean.split(/[\\/]/);
+    return parts[parts.length - 1] || clean;
+  }
+
+  function formatPctValue(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    return num <= 1 ? `${Math.round(num * 100)}%` : `${Math.round(num)}%`;
+  }
+
+  function renderStudioOverview() {
+    const ov = state.studioOverview;
+    const connBadge = $('studio-conn-badge');
+    const verBadge = $('studio-version-badge');
+    const statusBody = $('studio-status-body');
+    const lineageBody = $('studio-lineage-body');
+    const lineageCount = $('studio-lineage-count');
+    const wtBody = $('studio-worktrees-body');
+    const wtCount = $('studio-wt-count');
+
+    if (!ov) {
+      connBadge.textContent = '独立模式';
+      connBadge.className = 'studio-conn-badge standalone';
+      verBadge.classList.add('hidden');
+      statusBody.innerHTML = `<div class="studio-empty">正在读取 AGY Studio 状态...</div>`;
+      lineageCount.textContent = '0';
+      lineageBody.innerHTML = `<div class="studio-empty">暂无阶段里程碑或会话锚点</div>`;
+      wtCount.textContent = '0';
+      wtBody.innerHTML = `<div class="studio-empty">未检测到 Git Worktrees</div>`;
+      return;
+    }
+
+    // 1. AGY Studio Status Card
+    const rawConn = String(ov.connectionMode || ov.source || ov.transport || ov.mode || '').toLowerCase();
+    if (ov.pipeConnected || rawConn.includes('pipe') || rawConn.includes('ipc')) {
+      connBadge.textContent = '● Pipe 实时连接';
+      connBadge.className = 'studio-conn-badge pipe';
+    } else if (ov.installed || ov.available || rawConn.includes('disk') || rawConn.includes('file')) {
+      connBadge.textContent = '◐ 磁盘同步';
+      connBadge.className = 'studio-conn-badge disk';
+    } else {
+      connBadge.textContent = '○ 独立模式';
+      connBadge.className = 'studio-conn-badge standalone';
+    }
+
+    const ver = ov.version || ov.studioVersion || ov.studio?.version || '';
+    if (ver) {
+      verBadge.textContent = /^v/i.test(String(ver)) ? String(ver) : `v${ver}`;
+      verBadge.classList.remove('hidden');
+    } else {
+      verBadge.classList.add('hidden');
+    }
+
+    const prefs = ov.prefs || {};
+    const ac = ov.autoCompact || prefs.autoCompact || ov.studio?.autoCompact || {};
+    const acModeRaw = String(
+      prefs.autoCompactMode ?? ac.mode ?? (ac.enabled === false ? 'off' : ac.enabled ? 'auto' : '未配置')
+    );
+    const acThreshold = formatPctValue(
+      prefs.autoCompactThresholdPct ?? ac.thresholdPct ?? ac.threshold ?? ac.triggerPct
+    );
+    const acPillCls = acModeRaw === 'off' ? '' : acModeRaw === 'auto' ? 'ok' : 'info';
+
+    const og = ov.opusGate || ov.reviewGate || prefs.opusGate || ov.studio?.opusGate || {};
+    const ogMode = String(prefs.opusGateMode ?? og.mode ?? (og.enabled === false ? 'off' : '未配置'));
+    const ogModel = String(prefs.opusGateModel ?? og.model ?? og.opusGateModel ?? '');
+    let activeRevText = '';
+    let ogReviewCls = 'info';
+    if (og.blockingPlanHash || og.blockingLandingHash) {
+      activeRevText = 'HOLD 阻塞待修';
+      ogReviewCls = 'warn';
+    } else if (og.activeReviewWorker) {
+      activeRevText = `审查中 (${og.activeReviewWorker})`;
+      ogReviewCls = 'info';
+    } else if (og.pendingPlanHash) {
+      activeRevText = '待审计划';
+      ogReviewCls = 'info';
+    } else {
+      const activeRev = og.activeReview || og.reviewStatus || og.verdict || og.status || '';
+      activeRevText =
+        activeRev && typeof activeRev === 'object'
+          ? String(activeRev.status || activeRev.verdict || activeRev.stage || activeRev.state || '')
+          : String(activeRev || (ov.opusGate ? '就绪' : ''));
+      ogReviewCls = /hold|revise|block|fail/i.test(activeRevText)
+        ? 'warn'
+        : /approve|align|pass|idle|ready|就绪/i.test(activeRevText)
+          ? 'ok'
+          : 'info';
+    }
+
+    const autoRaw =
+      prefs.autonomyProfile ?? ov.autonomy ?? ov.autonomyProfile ?? prefs.autonomy ?? ov.studio?.autonomy;
+    const autonomyText =
+      autoRaw && typeof autoRaw === 'object'
+        ? String(autoRaw.label || autoRaw.profile || autoRaw.mode || autoRaw.name || '默认')
+        : String(autoRaw || '默认');
+
+    statusBody.innerHTML = `
+      <div class="studio-kv-row">
+        <span class="studio-kv-label">Auto-Compact</span>
+        <span class="studio-kv-val">
+          <span class="studio-sub-pill ${acPillCls}">${escapeHtml(acModeRaw)}</span>
+          ${acThreshold ? `<span>阈值 ${escapeHtml(acThreshold)}</span>` : ''}
+        </span>
+      </div>
+      <div class="studio-kv-row">
+        <span class="studio-kv-label">Opus Gate</span>
+        <span class="studio-kv-val">
+          <span>${escapeHtml(ogModel ? `${ogMode} · ${ogModel}` : ogMode)}</span>
+          ${activeRevText ? `<span class="studio-sub-pill ${ogReviewCls}">${escapeHtml(activeRevText)}</span>` : ''}
+        </span>
+      </div>
+      <div class="studio-kv-row">
+        <span class="studio-kv-label">Autonomy</span>
+        <span class="studio-kv-val"><span class="studio-sub-pill info">${escapeHtml(autonomyText)}</span></span>
+      </div>
+    `;
+
+    // 2. Task Lineage Milestones & Session Anchors Card
+    const lineage = ov.lineage || ov.taskLineage || {};
+    const rootGoal = String(lineage.rootUserGoal || lineage.goal || '').trim();
+    const milestones = Array.isArray(lineage.milestones) ? lineage.milestones : [];
+    const anchors = Array.isArray(lineage.anchors) ? lineage.anchors : [];
+    lineageCount.textContent = String(milestones.length + anchors.length);
+
+    if (!rootGoal && !milestones.length && !anchors.length) {
+      lineageBody.innerHTML = `<div class="studio-empty">当前会话暂无 Task Lineage 里程碑或会话锚点</div>`;
+    } else {
+      const parts = [];
+      if (rootGoal) {
+        parts.push(`<div class="lineage-goal"><strong>🎯 目标：</strong>${escapeHtml(rootGoal)}</div>`);
+      }
+      if (milestones.length) {
+        const msLabels = { done: '已完成', active: '进行中', pending: '待开始', failed: '失败' };
+        const msRows = milestones
+          .map((m) => {
+            const st = String(m.status || 'pending').toLowerCase();
+            const cls = st === 'done' || st === 'active' || st === 'failed' ? st : 'pending';
+            const title = m.title || m.stage_key || m.stageKey || '阶段';
+            return `<div class="milestone-row">
+              <span class="ms-pill ${cls}">${escapeHtml(msLabels[cls] || st)}</span>
+              <div class="ms-body">
+                <div class="ms-title">${escapeHtml(title)}</div>
+                ${m.detail ? `<div class="ms-detail">${escapeHtml(m.detail)}</div>` : ''}
+              </div>
+            </div>`;
+          })
+          .join('');
+        parts.push(`<div class="studio-subhead">阶段里程碑 (${milestones.length})</div><div class="milestone-list">${msRows}</div>`);
+      }
+      if (anchors.length) {
+        const anchorLabels = {
+          user_veto: '⛔ 用户否决',
+          verified_dead_end: '🚫 已证伪死路',
+          quant_anchor: '📌 量化锚点',
+        };
+        const aRows = anchors
+          .map((a) => {
+            const kind = String(a.kind || 'quant_anchor');
+            const badgeCls =
+              kind === 'user_veto' || kind === 'verified_dead_end' || kind === 'quant_anchor'
+                ? kind
+                : 'quant_anchor';
+            const kv = a.metric_or_key && a.value ? `${a.metric_or_key} = ${a.value}` : '';
+            return `<div class="anchor-item">
+              <div class="anchor-head">
+                <span class="anchor-badge ${badgeCls}">${escapeHtml(anchorLabels[kind] || kind)}</span>
+                ${kv ? `<span class="anchor-kv">${escapeHtml(kv)}</span>` : ''}
+              </div>
+              <div class="anchor-stmt">${escapeHtml(a.statement || a.text || '')}</div>
+              ${a.detail ? `<div class="ms-detail">${escapeHtml(a.detail)}</div>` : ''}
+            </div>`;
+          })
+          .join('');
+        parts.push(`<div class="studio-subhead">会话锚点 (${anchors.length})</div><div class="anchor-list">${aRows}</div>`);
+      }
+      lineageBody.innerHTML = parts.join('');
+    }
+
+    // 3. Git Worktrees Card (prefer studio.overview worktrees; fallback to project.gitStatus worktrees)
+    const ovWts = Array.isArray(ov.worktrees)
+      ? ov.worktrees
+      : Array.isArray(ov.gitWorktrees)
+        ? ov.gitWorktrees
+        : [];
+    const worktrees = ovWts.length > 0 ? ovWts : Array.isArray(state.gitStatus?.worktrees) ? state.gitStatus.worktrees : [];
+    wtCount.textContent = String(worktrees.length);
+    if (!worktrees.length) {
+      wtBody.innerHTML = `<div class="studio-empty">当前工作区未检测到 Git Worktrees</div>`;
+    } else {
+      wtBody.innerHTML = `<div class="wt-list">${worktrees
+        .map((wt) => {
+          const branch = wt.branch || (wt.detached ? 'detached HEAD' : 'HEAD');
+          const base = wt.basename || wt.name || pathBasename(wt.path) || '-';
+          const isMain = Boolean(wt.isMain || wt.main || wt.isPrimary);
+          return `<div class="wt-item">
+            <div class="wt-left">
+              <div class="wt-branch-row">
+                <span>🌿 ${escapeHtml(branch)}</span>
+                ${isMain ? `<span class="wt-main-badge">main</span>` : ''}
+              </div>
+              <div class="wt-path">📁 ${escapeHtml(base)}</div>
+            </div>
+            ${wt.head ? `<span class="plan-tier-pill">${escapeHtml(String(wt.head).slice(0, 7))}</span>` : ''}
+          </div>`;
+        })
+        .join('')}</div>`;
+    }
+  }
+
+  async function refreshStudioOverview(showFeedback = false) {
+    try {
+      const ov = await rpcCall('studio.overview', { conversationId: state.activeConvId || '' });
+      state.studioOverview = ov || { installed: false, pipeConnected: false };
+      if ((!Array.isArray(ov?.worktrees) || ov.worktrees.length === 0) && !state.gitStatus && state.activeConvId) {
+        rpcCall('project.gitStatus', { conversationId: state.activeConvId })
+          .then((gs) => {
+            if (gs) {
+              state.gitStatus = gs;
+              $('git-count').textContent = String(getGitChangedFiles(gs).length);
+              if (!$('telemetry-modal').classList.contains('hidden') && state.telemetryTab === 'studio') {
+                renderStudioOverview();
+              }
+            }
+          })
+          .catch(() => {});
+      }
+      renderStudioOverview();
+      if (showFeedback) showToast('已同步 AGY Studio 状态');
+    } catch (err) {
+      state.studioOverview = { installed: false, pipeConnected: false, error: err.message };
+      renderStudioOverview();
+      if (showFeedback) showToast(err.message);
+    }
+  }
+
+  function switchTelemetryTab(tab) {
+    const next = tab === 'studio' ? 'studio' : 'ctx';
+    state.telemetryTab = next;
+    $('tab-ctx').classList.toggle('active', next === 'ctx');
+    $('tab-ctx').setAttribute('aria-selected', String(next === 'ctx'));
+    $('tab-studio').classList.toggle('active', next === 'studio');
+    $('tab-studio').setAttribute('aria-selected', String(next === 'studio'));
+    $('tm-tab-ctx').classList.toggle('hidden', next !== 'ctx');
+    $('tm-tab-studio').classList.toggle('hidden', next !== 'studio');
+    if (next === 'studio') {
+      renderStudioOverview();
+      refreshStudioOverview(false);
+    }
+  }
+
   async function refreshTelemetryAndQuota(showFeedback = false) {
     try {
       const tm = await rpcCall('telemetry.get', { conversationId: state.activeConvId || '' });
-      if (tm.models?.families) state.modelCatalog = tm.models.families;
+      if (tm.models?.families) {
+        state.modelCatalog = tm.models.families;
+        syncNewChatModelOptions();
+      }
       if (tm.quota) state.quota = tm.quota;
       if (tm.telemetry) state.telemetry = tm.telemetry;
       renderCapsules();
@@ -1180,6 +1491,220 @@
     renderTelemetryModal();
     $('telemetry-modal').classList.remove('hidden');
     refreshTelemetryAndQuota(false);
+    if (state.telemetryTab === 'studio') {
+      refreshStudioOverview(false);
+    }
+  }
+
+  // ---------- Git Status & Colorized Diff Modal ----------
+  function copyTextToClipboard(text, okMsg = '已复制') {
+    const str = String(text || '');
+    if (!str) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(str).then(
+        () => showToast(okMsg),
+        () => fallbackCopyText(str, okMsg)
+      );
+      return;
+    }
+    fallbackCopyText(str, okMsg);
+  }
+
+  function fallbackCopyText(str, okMsg) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast(okMsg);
+    } catch {
+      showToast('复制失败，请手动选中复制');
+    }
+  }
+
+  function normalizeGitStatusBadge(rawStatus) {
+    const s = String(rawStatus || 'M').trim().toUpperCase();
+    if (s.includes('?') || s === 'UNTRACKED') return { code: '?', cls: 'st-Q' };
+    if (s.includes('D') || s === 'DELETED') return { code: 'D', cls: 'st-D' };
+    if (s.includes('A') || s === 'ADDED') return { code: 'A', cls: 'st-A' };
+    if (s.includes('R') || s === 'RENAMED') return { code: 'R', cls: 'st-R' };
+    return { code: 'M', cls: 'st-M' };
+  }
+
+  function getGitChangedFiles(statusObj) {
+    const raw = statusObj?.files || statusObj?.changes || statusObj?.entries || [];
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((item) => {
+        if (typeof item === 'string') {
+          return { path: item, status: 'M' };
+        }
+        return {
+          path: String(item.path || item.file || item.filePath || ''),
+          status: String(item.status || item.code || item.xy || 'M'),
+        };
+      })
+      .filter((f) => f.path);
+  }
+
+  function renderColorizedDiff(diffText, truncated = false) {
+    const text = String(diffText || '').replace(/\r\n/g, '\n');
+    if (!text.trim()) {
+      return `<div class="git-empty-hint">该文件暂无可展示的文本差异（可能是二进制文件或尚未产生行级修改）</div>`;
+    }
+    const lines = text.split('\n');
+    const html = lines.map((line) => {
+      let cls = 'diff-ctx';
+      if (line.startsWith('@@')) {
+        cls = 'diff-hunk';
+      } else if (
+        line.startsWith('+++') ||
+        line.startsWith('---') ||
+        line.startsWith('diff --git') ||
+        line.startsWith('index ') ||
+        line.startsWith('new file mode') ||
+        line.startsWith('deleted file mode')
+      ) {
+        cls = 'diff-meta';
+      } else if (line.startsWith('+')) {
+        cls = 'diff-add';
+      } else if (line.startsWith('-')) {
+        cls = 'diff-del';
+      }
+      return `<div class="diff-line ${cls}">${escapeHtml(line) || ' '}</div>`;
+    });
+    if (truncated) {
+      html.push(`<div class="diff-trunc-note">… Diff 内容较长，已截断部分行 …</div>`);
+    }
+    return html.join('');
+  }
+
+  function renderGitModal() {
+    const gs = state.gitStatus;
+    const branchEl = $('git-branch-pill');
+    const syncEl = $('git-sync-pill');
+    const summaryEl = $('git-summary-text');
+    const filesEl = $('git-files-list');
+    const viewerEl = $('git-diff-viewer');
+
+    if (!gs) {
+      branchEl.textContent = '🌿 加载中...';
+      syncEl.classList.add('hidden');
+      summaryEl.textContent = '';
+      filesEl.innerHTML = `<div class="git-empty-hint">正在检查 Git 状态...</div>`;
+      return;
+    }
+
+    if (gs.isRepo === false || gs.available === false) {
+      branchEl.textContent = '🌿 非 Git 仓库';
+      syncEl.classList.add('hidden');
+      summaryEl.textContent = '';
+      filesEl.innerHTML = '';
+      $('git-diff-path').textContent = '当前工作区未初始化 Git';
+      $('btn-copy-git-diff').classList.add('hidden');
+      viewerEl.innerHTML = `<div class="git-empty-hint">${escapeHtml(gs.error || gs.reason || '当前会话所属目录不是 Git 仓库')}</div>`;
+      return;
+    }
+
+    branchEl.textContent = `🌿 ${gs.branch || 'HEAD'}`;
+    const ahead = Number(gs.ahead || 0);
+    const behind = Number(gs.behind || 0);
+    if (ahead > 0 || behind > 0) {
+      const syncParts = [];
+      if (ahead > 0) syncParts.push(`↑${ahead}`);
+      if (behind > 0) syncParts.push(`↓${behind}`);
+      syncEl.textContent = syncParts.join(' ');
+      syncEl.classList.remove('hidden');
+    } else {
+      syncEl.classList.add('hidden');
+    }
+
+    const files = getGitChangedFiles(gs);
+    summaryEl.textContent = files.length ? `${files.length} 个改动文件` : '工作区干净';
+
+    if (!files.length) {
+      filesEl.innerHTML = '';
+      state.gitSelectedPath = '';
+      state.gitDiffText = '';
+      $('git-diff-path').textContent = '工作区无未提交改动';
+      $('btn-copy-git-diff').classList.add('hidden');
+      viewerEl.innerHTML = `<div class="git-empty-hint">✨ 工作区干净，暂无未提交的代码改动</div>`;
+      return;
+    }
+
+    filesEl.innerHTML = files
+      .map((f) => {
+        const b = normalizeGitStatusBadge(f.status);
+        const active = f.path === state.gitSelectedPath;
+        return `<button type="button" class="git-file-row ${active ? 'active' : ''}" data-git-path="${escapeHtml(f.path)}">
+          <span class="git-badge ${b.cls}">${escapeHtml(b.code)}</span>
+          <span class="git-file-path">${escapeHtml(f.path)}</span>
+        </button>`;
+      })
+      .join('');
+  }
+
+  async function loadGitFileDiff(filePath) {
+    if (!filePath) return;
+    state.gitSelectedPath = filePath;
+    renderGitModal();
+    $('git-diff-path').textContent = filePath;
+    $('btn-copy-git-diff').classList.add('hidden');
+    $('git-diff-viewer').innerHTML = `<div class="git-empty-hint">正在加载 ${escapeHtml(filePath)} 的 Diff...</div>`;
+    try {
+      const res = await rpcCall('project.gitDiff', {
+        conversationId: state.activeConvId || '',
+        path: filePath,
+      });
+      const diffText = String(res?.diff ?? res?.patch ?? res?.text ?? '');
+      state.gitDiffText = diffText;
+      $('btn-copy-git-diff').classList.toggle('hidden', !diffText.trim());
+      $('git-diff-viewer').innerHTML = renderColorizedDiff(diffText, Boolean(res?.truncated));
+    } catch (err) {
+      state.gitDiffText = '';
+      $('btn-copy-git-diff').classList.add('hidden');
+      $('git-diff-viewer').innerHTML = `<div class="git-empty-hint" style="color:var(--danger)">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function refreshGitStatus(silent = false) {
+    if (!state.wsConnected) return;
+    try {
+      const res = await rpcCall('project.gitStatus', {
+        conversationId: state.activeConvId || '',
+      });
+      state.gitStatus = res;
+      const files = getGitChangedFiles(res);
+      $('git-count').textContent = String(files.length);
+      if (!$('git-modal').classList.contains('hidden')) {
+        const stillExists = files.some((f) => f.path === state.gitSelectedPath);
+        if (!stillExists) {
+          state.gitSelectedPath = files[0]?.path || '';
+        }
+        renderGitModal();
+        if (state.gitSelectedPath) {
+          await loadGitFileDiff(state.gitSelectedPath);
+        }
+      }
+      if (!silent) showToast('Git 状态已刷新');
+    } catch (err) {
+      if (!$('git-modal').classList.contains('hidden')) {
+        state.gitStatus = { isRepo: false, error: err.message };
+        renderGitModal();
+      }
+      if (!silent) showToast(err.message);
+    }
+  }
+
+  function openGitModal() {
+    closeDrawer();
+    $('git-modal').classList.remove('hidden');
+    renderGitModal();
+    refreshGitStatus(true);
   }
 
   function syncPickerFromModelId(modelId) {
@@ -1417,9 +1942,11 @@
 
   $('btn-new-chat').addEventListener('click', () => {
     closeDrawer();
+    syncNewChatModelOptions();
     $('new-chat-modal').classList.remove('hidden');
   });
   $('btn-empty-new').addEventListener('click', () => {
+    syncNewChatModelOptions();
     $('new-chat-modal').classList.remove('hidden');
   });
 
@@ -1436,6 +1963,7 @@
         model: $('new-chat-model').value,
         title: $('new-chat-title').value.trim(),
         prompt,
+        clientMsgId: crypto.randomUUID(),
       });
       $('new-chat-modal').classList.add('hidden');
       $('new-chat-prompt').value = '';
@@ -1583,12 +2111,30 @@
     }
   });
 
-  // Capsule strip, Context/Quota monitor & Model switcher events
+  // Capsule strip, Tabbed Studio Monitor, Git Diff & Model switcher events
   $('pill-model').addEventListener('click', openModelModal);
   $('pill-context').addEventListener('click', openTelemetryModal);
   $('pill-speed').addEventListener('click', openTelemetryModal);
   $('btn-drawer-quota').addEventListener('click', openTelemetryModal);
-  $('btn-refresh-telemetry').addEventListener('click', () => refreshTelemetryAndQuota(true));
+  $('btn-drawer-git').addEventListener('click', openGitModal);
+  $('btn-open-git').addEventListener('click', openGitModal);
+  $('btn-refresh-git').addEventListener('click', () => refreshGitStatus(false));
+  $('btn-copy-git-diff').addEventListener('click', () => copyTextToClipboard(state.gitDiffText, 'Diff 已复制'));
+  $('git-files-list').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-git-path]');
+    if (row) loadGitFileDiff(row.getAttribute('data-git-path'));
+  });
+  $('telemetry-tabs').addEventListener('click', (e) => {
+    const tabBtn = e.target.closest('[data-tm-tab]');
+    if (tabBtn) switchTelemetryTab(tabBtn.getAttribute('data-tm-tab'));
+  });
+  $('btn-refresh-telemetry').addEventListener('click', () => {
+    if (state.telemetryTab === 'studio') {
+      refreshStudioOverview(true);
+    } else {
+      refreshTelemetryAndQuota(true);
+    }
+  });
 
   $('btn-trigger-compact').addEventListener('click', async () => {
     if (!state.activeConvId) return;
@@ -1596,7 +2142,10 @@
     const btn = $('btn-trigger-compact');
     btn.disabled = true;
     try {
-      await rpcCall('session.compact', { conversationId: state.activeConvId });
+      await rpcCall('session.compact', {
+        conversationId: state.activeConvId,
+        clientMsgId: crypto.randomUUID(),
+      });
       $('telemetry-modal').classList.add('hidden');
       state.entries.push({
         stepIndex: Date.now(),
@@ -1675,6 +2224,7 @@
         conversationId: state.activeConvId,
         model: chosenId,
         prompt: draft,
+        clientMsgId: crypto.randomUUID(),
       });
       state.pendingSwitchModelId = '';
       if (draft) {

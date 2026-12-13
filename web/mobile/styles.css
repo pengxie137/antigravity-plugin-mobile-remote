@@ -337,13 +337,16 @@ html, body {
 }
 
 .footer-chip {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 72px;
   min-height: 36px;
+  padding: 0 8px;
   font-size: 12px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--text-muted);
+  cursor: pointer;
 }
 
 .footer-chip.danger {
@@ -1283,6 +1286,7 @@ html, body {
 
 .q-seg.on.gemini { background: #3b82f6; }
 .q-seg.on.claude { background: #e07b53; }
+.q-seg.on.codex { background: #10b981; }
 
 .pace-track {
   position: relative;
@@ -1396,4 +1400,486 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* ---------- Tabbed Studio Monitor Sheet ---------- */
+.sheet-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.sheet-tab {
+  flex: 1;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-tab.active {
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.36);
+  color: var(--accent);
+}
+
+.tm-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.studio-conn-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.studio-conn-badge.pipe {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.studio-conn-badge.disk {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+
+.studio-conn-badge.standalone {
+  background: rgba(148, 163, 184, 0.16);
+  color: #9ca3af;
+}
+
+[data-theme="light"] .studio-conn-badge.pipe { color: #047857; }
+[data-theme="light"] .studio-conn-badge.disk { color: #0369a1; }
+[data-theme="light"] .studio-conn-badge.standalone { color: #475569; }
+
+.studio-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.studio-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+[data-theme="light"] .studio-kv-row {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.studio-kv-label {
+  color: #9ca3af;
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .studio-kv-label {
+  color: #475569;
+}
+
+.studio-kv-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  font-weight: 600;
+  text-align: right;
+}
+
+.studio-sub-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.studio-sub-pill.ok { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+.studio-sub-pill.warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+.studio-sub-pill.info { background: rgba(59, 130, 246, 0.16); color: #60a5fa; }
+
+[data-theme="light"] .studio-sub-pill { color: #334155; }
+[data-theme="light"] .studio-sub-pill.ok { color: #047857; }
+[data-theme="light"] .studio-sub-pill.warn { color: #b45309; }
+[data-theme="light"] .studio-sub-pill.info { color: #1d4ed8; }
+
+.studio-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.studio-empty {
+  font-size: 12.5px;
+  color: #9ca3af;
+  padding: 6px 2px;
+}
+
+.lineage-goal {
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border-left: 3px solid var(--accent);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.studio-subhead {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #9ca3af;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  margin-top: 2px;
+}
+
+.milestone-list, .anchor-list, .wt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.milestone-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.ms-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.ms-pill.done { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+.ms-pill.active { background: rgba(59, 130, 246, 0.18); color: #60a5fa; }
+.ms-pill.pending { background: rgba(148, 163, 184, 0.16); color: #9ca3af; }
+.ms-pill.failed { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+
+[data-theme="light"] .ms-pill.done { color: #047857; }
+[data-theme="light"] .ms-pill.active { color: #1d4ed8; }
+[data-theme="light"] .ms-pill.pending { color: #475569; }
+[data-theme="light"] .ms-pill.failed { color: #b91c1c; }
+
+.ms-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.ms-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ms-detail {
+  font-size: 11.5px;
+  color: #9ca3af;
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.anchor-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.anchor-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.anchor-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 6px;
+}
+
+.anchor-badge.user_veto { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.anchor-badge.verified_dead_end { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+.anchor-badge.quant_anchor { background: rgba(6, 182, 212, 0.16); color: #22d3ee; }
+
+[data-theme="light"] .anchor-badge.user_veto { color: #b91c1c; }
+[data-theme="light"] .anchor-badge.verified_dead_end { color: #b45309; }
+[data-theme="light"] .anchor-badge.quant_anchor { color: #0e7490; }
+
+.anchor-kv {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #94a3b8;
+}
+
+.anchor-stmt {
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.wt-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.wt-left {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wt-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.wt-main-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+
+[data-theme="light"] .wt-main-badge { color: #047857; }
+
+.wt-path {
+  font-size: 11.5px;
+  color: #9ca3af;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Git Status & Colorized Diff Modal ---------- */
+.git-sheet-card {
+  gap: 8px;
+}
+
+.git-meta-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.git-branch-pill {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.git-sync-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.git-summary-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.git-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 27dvh;
+  overflow-y: auto;
+  flex-shrink: 0;
+  padding-right: 2px;
+}
+
+.git-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.git-file-row.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.git-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  flex-shrink: 0;
+}
+
+.git-badge.st-M { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+.git-badge.st-A { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+.git-badge.st-D { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+.git-badge.st-Q { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
+.git-badge.st-R { background: rgba(139, 92, 246, 0.18); color: #a78bfa; }
+
+[data-theme="light"] .git-badge.st-M { color: #b45309; }
+[data-theme="light"] .git-badge.st-A { color: #047857; }
+[data-theme="light"] .git-badge.st-D { color: #b91c1c; }
+[data-theme="light"] .git-badge.st-Q { color: #0369a1; }
+[data-theme="light"] .git-badge.st-R { color: #6d28d9; }
+
+.git-file-path {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-diff-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px 10px 0 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-bottom: none;
+}
+
+.git-diff-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-diff-viewer {
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  background: var(--code-bg);
+  color: #e2e8f0;
+  border: 1px solid var(--border);
+  border-radius: 0 0 10px 10px;
+  padding: 8px 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.git-empty-hint {
+  padding: 24px 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.diff-line {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.52;
+  padding: 0 11px;
+  white-space: pre;
+  min-width: max-content;
+}
+
+.diff-add {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.diff-del {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.diff-hunk {
+  background: rgba(6, 182, 212, 0.16);
+  color: #22d3ee;
+  font-weight: 600;
+}
+
+.diff-meta {
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.diff-ctx {
+  color: #e2e8f0;
+}
+
+.diff-trunc-note {
+  padding: 8px 12px;
+  font-size: 11.5px;
+  color: #fbbf24;
+  text-align: center;
 }

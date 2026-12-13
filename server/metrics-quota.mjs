@@ -578,12 +578,17 @@ function readTelemetryFromTranscriptFallback(cid, appDataDir) {
   }
 }
 
-// ---------- Antigravity Dual-Pool Quota Snapshot ----------
+// ---------- Antigravity Tri-Pool Quota Snapshot (Gemini, Claude/GPT, Codex) ----------
+
+function parseNullableNumber(val) {
+  if (val === null || val === undefined || val === '') return NaN;
+  return Number(val);
+}
 
 function formatQuotaPool(rawPool, nowSec) {
   if (!rawPool || typeof rawPool !== 'object') return null;
-  const rem5h = Number(rawPool.fiveHourRemainingPct);
-  const remWeek = Number(rawPool.weeklyRemainingPct);
+  const rem5h = parseNullableNumber(rawPool.fiveHourRemainingPct);
+  const remWeek = parseNullableNumber(rawPool.weeklyRemainingPct);
   const reset5hSec = Number(rawPool.fiveHourResetSec || 0);
   const resetWeekSec = Number(rawPool.weeklyResetSec || 0);
 
@@ -605,10 +610,10 @@ function formatQuotaPool(rawPool, nowSec) {
     };
   };
 
-  return {
-    fiveHour: buildWindow(rem5h, reset5hSec, FIVE_HOURS_SEC),
-    weekly: buildWindow(remWeek, resetWeekSec, SEVEN_DAYS_SEC),
-  };
+  const fiveHour = buildWindow(rem5h, reset5hSec, FIVE_HOURS_SEC);
+  const weekly = buildWindow(remWeek, resetWeekSec, SEVEN_DAYS_SEC);
+  if (!fiveHour && !weekly) return null;
+  return { fiveHour, weekly };
 }
 
 export function readQuotaSnapshot(appDataDir) {
@@ -623,13 +628,15 @@ export function readQuotaSnapshot(appDataDir) {
     const nowSec = Math.floor(Date.now() / 1000);
     const gemini = formatQuotaPool(raw.gemini, nowSec);
     const claude = formatQuotaPool(raw.claude, nowSec);
-    if (!gemini && !claude) continue;
+    const codex = formatQuotaPool(raw.codex, nowSec);
+    if (!gemini && !claude && !codex) continue;
     return {
       available: true,
       tierName: typeof raw.tierName === 'string' && raw.tierName ? raw.tierName : 'Antigravity Plan',
       updatedAt: Number(raw.updatedAt || Date.now()),
       gemini,
       claude,
+      codex: codex ? { ...codex, planType: String(raw.codexPlanType || raw.codex?.planType || '') } : null,
     };
   }
   return { available: false };
@@ -650,6 +657,80 @@ export function listAvailableModels(appDataDir) {
     } catch {}
   }
 
+  const studioPrefs = appDataDir
+    ? readJsonSafe(path.join(appDataDir, 'anti-claude', 'studio-prefs.json'), null)
+    : null;
+  const hiddenSet = new Set(
+    Array.isArray(studioPrefs?.hiddenModels)
+      ? studioPrefs.hiddenModels.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+      : []
+  );
+  const tierOverrides =
+    studioPrefs?.defaultTierByFamily &&
+    typeof studioPrefs.defaultTierByFamily === 'object' &&
+    !Array.isArray(studioPrefs.defaultTierByFamily)
+      ? studioPrefs.defaultTierByFamily
+      : null;
+
+  let studioPrefsApplied = false;
+  let families = MODEL_FAMILIES.map((fam) => ({
+    ...fam,
+    efforts: fam.efforts.map((ef) => ({ ...ef })),
+  }));
+
+  if (hiddenSet.size > 0) {
+    const filtered = [];
+    let hidSomething = false;
+    for (const fam of families) {
+      if (hiddenSet.has(fam.id.toLowerCase()) || hiddenSet.has(fam.name.toLowerCase())) {
+        hidSomething = true;
+        continue;
+      }
+      const nextEfforts = fam.efforts.filter((ef) => !hiddenSet.has(ef.modelId.toLowerCase()));
+      if (nextEfforts.length === 0) {
+        hidSomething = true;
+        continue;
+      }
+      if (nextEfforts.length !== fam.efforts.length) {
+        hidSomething = true;
+      }
+      const nextDefault = nextEfforts.some((ef) => ef.tier === fam.defaultTier)
+        ? fam.defaultTier
+        : nextEfforts[0].tier;
+      filtered.push({
+        ...fam,
+        efforts: nextEfforts,
+        defaultTier: nextDefault,
+      });
+    }
+    if (filtered.length > 0) {
+      families = filtered;
+      if (hidSomething) studioPrefsApplied = true;
+    }
+  }
+
+  if (tierOverrides) {
+    const lowerOverrides = new Map();
+    for (const [k, v] of Object.entries(tierOverrides)) {
+      if (typeof v === 'string') lowerOverrides.set(String(k).trim().toLowerCase(), v);
+    }
+    for (const fam of families) {
+      const rawOverride =
+        tierOverrides[fam.id] ??
+        tierOverrides[fam.name] ??
+        lowerOverrides.get(fam.id.toLowerCase()) ??
+        lowerOverrides.get(fam.name.toLowerCase());
+      if (typeof rawOverride !== 'string') continue;
+      const norm = rawOverride.trim().toLowerCase();
+      const targetTier = norm === 'extra' ? 'xhigh' : norm;
+      const matched = fam.efforts.find((ef) => ef.tier.toLowerCase() === targetTier);
+      if (matched) {
+        fam.defaultTier = matched.tier;
+        studioPrefsApplied = true;
+      }
+    }
+  }
+
   const knownSet = new Set();
   for (const fam of MODEL_FAMILIES) {
     for (const ef of fam.efforts) knownSet.add(ef.modelId.toLowerCase());
@@ -658,13 +739,22 @@ export function listAvailableModels(appDataDir) {
   const extraModels = [];
   for (const m of discovered) {
     if (!knownSet.has(m.toLowerCase())) {
-      extraModels.push(parseModelDisplay(m));
+      const parsed = parseModelDisplay(m);
+      if (
+        hiddenSet.size > 0 &&
+        (hiddenSet.has(parsed.modelId.toLowerCase()) || hiddenSet.has(parsed.familyId.toLowerCase()))
+      ) {
+        studioPrefsApplied = true;
+        continue;
+      }
+      extraModels.push(parsed);
     }
   }
 
   return {
-    families: MODEL_FAMILIES,
+    families,
     discoveredIds: [...discovered],
     extraModels,
+    studioPrefsApplied,
   };
 }

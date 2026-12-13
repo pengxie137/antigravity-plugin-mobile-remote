@@ -12,6 +12,8 @@ export const DEFAULT_IDLE_EXPIRE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const MAX_DEVICES = 16;
 export const PIN_FAIL_LIMIT = 8;
 export const PIN_FAIL_WINDOW_MS = 60 * 1000;
+export const OFFER_MAX_FAILURES = 20;
+const MAX_PIN_FAILURE_KEYS = 1024;
 
 export function sha256Hex(input) {
   return crypto.createHash('sha256').update(String(input)).digest('hex');
@@ -163,6 +165,7 @@ export class PairingStore {
       pin,
       issuedAt,
       expiresAt: issuedAt + safeTtl,
+      failCount: 0,
     };
     this.audit('offer_issued', { offerId: id, expiresAt: this.activeOffer.expiresAt });
     return { ...this.activeOffer };
@@ -196,6 +199,26 @@ export class PairingStore {
     const recent = (this.pinFailures.get(key) || []).filter((ts) => now - ts < PIN_FAIL_WINDOW_MS);
     recent.push(now);
     this.pinFailures.set(key, recent);
+    if (this.pinFailures.size > MAX_PIN_FAILURE_KEYS) {
+      for (const [k, list] of this.pinFailures.entries()) {
+        if (!list.some((ts) => now - ts < PIN_FAIL_WINDOW_MS)) {
+          this.pinFailures.delete(k);
+        }
+      }
+      while (this.pinFailures.size > MAX_PIN_FAILURE_KEYS) {
+        const oldestKey = this.pinFailures.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.pinFailures.delete(oldestKey);
+      }
+    }
+    if (this.activeOffer) {
+      this.activeOffer.failCount = Number(this.activeOffer.failCount || 0) + 1;
+      if (this.activeOffer.failCount >= OFFER_MAX_FAILURES) {
+        const burnedId = this.activeOffer.id;
+        this.activeOffer = null;
+        this.audit('offer_burned_pin_failures', { offerId: burnedId, failures: OFFER_MAX_FAILURES });
+      }
+    }
   }
 
   acceptToken(candidateToken, { userAgent = '', ip = '' } = {}) {

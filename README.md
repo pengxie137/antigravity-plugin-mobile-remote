@@ -15,9 +15,19 @@
 | **多模公网穿透与自愈** | `remote_tunnel` | 支持免账号 **智能双通道快速隧道**（优先 `Cloudflare Quick` HTTP/2 并确认边缘注册，遇 `HTTP 429` 限流毫秒级切换系统内置 SSH `localhost.run`）、**Cloudflare Named Tunnel**（固定域名跨重启免重配）及自定义公网反代地址；内置僵尸隧道日志自愈、指数退避重连与单实例防重入锁 |
 | **设备管理与一键断流** | `remote_devices` | 磁盘仅保存 `SHA-256(deviceToken)` 哈希（绝无明文落盘）；自动识别手机机型与浏览器，支持重命名、单设备踢出与一键全停（毫秒级断开活动 WebSocket） |
 | **交互权限与可见范围** | `remote_policy` | 支持 **完整交互模式** 与 **只读观察模式** 一键切换；支持将可见范围收窄至指定工作区项目或会话白名单 |
-| **上下文与双池配额监控** | 手机端底部胶囊栏 / `telemetry.get` & `session.compact` | 实时解析本机只读会话库与配额快照：底部常驻展示 **当前模型+思考档位**、**上下文环形占用 (`374.9k / 512k`)** 与 **吞吐率 (`tok/s · TTFT`)**；点开查看 **Cached / Uncached / Free** 分段占比、Prompt Cache 命中率、Think/Resp 输出拆分、**一键 `⤬ Compact` 压缩上下文**，以及 **Gemini & Claude/GPT 5h / Weekly** 20 格配额条与时间进度锚点 |
-| **手机端换模型与思考档位** | 手机端模型胶囊 / `session.switchModel` | 支持随时选择 **Gemini 4 Carbon / Neon / Hydrogen、Orchestrator、Claude Opus 5.5 / Sonnet 5.5** 及 **Low / Medium / High / Extra** 思考深度档位：既可用于新建对话，也可在现有会话中**一键携当前对话链接、近期摘要与关联产物无缝切换模型续聊** |
+| **AGY Studio 融合监控与三池配额** | 手机端胶囊栏 / `telemetry.get` · `studio.overview` · `session.compact` | 只读桥接 **AGY Studio (`v2.6.0`)**（优先 Named Pipe / Unix Socket 实时 IPC，自动降级至磁盘状态同步与独立模式）：底部常驻展示 **当前模型+思考档位**、**上下文环形占用 (`used / limit`)** 与 **吞吐率 (`tok/s · TTFT`)**；双标签页监控面板支持 **Cached / Uncached / Free** 分段占比、**一键 `⤬ Compact`**、**Gemini · Claude/GPT · Codex 三池 (5h / Weekly)** 20 格配额条，以及 **Auto-Compact / Opus Gate / Autonomy 状态、Task Lineage 阶段里程碑与会话锚点、Git Worktrees 工作树**总览 |
+| **手机端换模型与偏好同步** | 手机端模型胶囊 / `models.list` · `session.switchModel` | 自动同步 AGY Studio `studio-prefs.json` 中的 `hiddenModels` 与 `defaultTierByFamily` 到模型切换器与新建对话下拉列表；支持随时选择 **Gemini 4 Carbon / Neon / Hydrogen、Orchestrator、Claude Opus 5.5 / Sonnet 5.5** 及 **Low / Medium / High / Extra** 档位，并支持现有会话**一键携上下文与关联产物无缝切模型续聊** |
+| **移动端 Git 状态与彩色 Diff** | 顶部 `🔀` 按钮 & 侧栏入口 / `project.gitStatus` · `project.gitDiff` | 实时查看当前项目分支名、ahead/behind 同步状态与未提交改动文件列表（`M` / `A` / `D` / `?` / `R` 彩色徽章）；点选文件按行高亮渲染 `+` / `-` / `@@` 彩色 Diff（支持一键复制、刷新与路径遍历/符号链接逃逸安全沙箱） |
+| **协议安全与断线幂等重放** | `ws-codec.mjs` · `gateway.mjs` · `network-tunnel.mjs` | WebSocket 握手严格校验 **Origin (防 CSWSH)**、强制客户端帧掩码（RFC 6455）、可信回环反代才采信 `X-Forwarded-For`；写操作（`session.send` / `session.create` / `session.compact` / `session.switchModel`）全链路携带 `clientMsgId` 幂等去重；断线重连携带 `sinceSeq` 从服务端事件环形缓冲精准重放；隧道守护内置系统休眠唤醒时钟跳变检测与自动重建 |
 | **竖屏触控伴侣端 PWA** | `/m`（支持添加到主屏幕全屏运行） | 专为 iOS Safari / Android Chrome 打磨：边缘右滑呼出会话抽屉、锁屏唤醒秒重连、思考链折叠卡、`update_steps` 实时进度清单、工具输出查看、工作区源码安全预览、Artifact 阅读与 `/plan` 一键批准 |
+
+---
+
+## v0.4.0 更新亮点
+
+- **AGY Studio (`v2.6.0`) 只读 IPC 与状态桥接 (`server/studio-bridge-client.mjs`)**：无缝对接本地 AGY Studio 守护进程，提供三池配额（**Gemini / Claude / Codex** 5h & Weekly）、`studio-prefs` 模型隐藏与默认思考档位同步、**Task Lineage 阶段里程碑与会话锚点 (`user_veto` / `verified_dead_end` / `quant_anchor`)**、**Git Worktrees** 以及 **Opus Gate / Auto-Compact / Autonomy** 实时状态面板。
+- **手机端 Git 状态与彩色 Diff 查看器**：顶栏实时显示改动文件数，全屏 Sheet 查看分支、ahead/behind、改动列表与逐行着色 Diff（支持一键复制与刷新）。
+- **安全加固与传输韧性**：WebSocket 升级链路实施 CSWSH Origin 白名单、强制客户端掩码与 `X-Forwarded-For` 信任边界加固；写 RPC 接入 `clientMsgId` 幂等缓存与 `sinceSeq` 事件重放；隧道守护新增系统休眠/唤醒恢复机制。
 
 ---
 
@@ -33,10 +43,13 @@ Antigravity Desktop (Windows / macOS / Linux)
       │    ├── ConversationService (Connect HTTP+JSON: List / Get / Create / Update + 磁盘离线回退)
       │    ├── agentapi CLI (`send-message` / `new-conversation` 唤醒会话投递指令)
       │    └── TranscriptHub (`transcript.jsonl` 按字节偏移实时增量流 + `brain/<cid>` 产物监控)
-      └── 移动数据面 (默认端口 6879, LAN / Tailscale / Cloudflare HTTPS 隧道)
-           ├── GET  /pair & POST /api/pair/claim (扫码与 6 位 PIN 配对)
+      ├── AGY Studio 只读桥接层 (server/studio-bridge-client.mjs & server/metrics-quota.mjs)
+      │    ├── Named Pipe / Unix Socket IPC + 磁盘降级 (`studio-prefs` / `lineage-v4` / `opus-gate-data` / `quota-state`)
+      │    └── 沙箱化 Git Status / Colorized Diff / Worktree 只读查询
+      └── 移动数据面 (默认端口 6879, LAN / Tailscale / Cloudflare HTTPS 隧道, 休眠唤醒自愈)
+           ├── GET  /pair & POST /api/pair/claim (扫码与 6 位 PIN 配对, 可信代理 XFF 限流)
            ├── GET  /m/* (零构建竖屏触控 PWA 伴侣端)
-           └── WS   /ws  (已鉴权 JSON-RPC 2.0 双向多路复用通道)
+           └── WS   /ws  (CSWSH Origin + 掩码校验, `clientMsgId` 幂等与 `sinceSeq` 事件重放通道)
 ```
 
 ---

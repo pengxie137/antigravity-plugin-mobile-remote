@@ -22,12 +22,25 @@ import {
   writeAtomicJson,
 } from './paths.mjs';
 import { renderQrSvg } from './qr-svg.mjs';
+import { StudioBridgeClient } from './studio-bridge-client.mjs';
 import { upgradeToWebSocket } from './ws-codec.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_MOBILE_DIR = path.resolve(__dirname, '..', 'web', 'mobile');
 const ASSETS_DIR = path.resolve(__dirname, '..', 'assets');
 const DEFAULT_DATA_PORT = 6879;
+const WRITE_RPC_METHODS = new Set([
+  'session.send',
+  'session.create',
+  'session.compact',
+  'session.switchModel',
+  'session.update',
+]);
+const WRITE_RATE_LIMIT = 20;
+const WRITE_RATE_WINDOW_MS = 60_000;
+const WRITE_IDEMPOTENCY_TTL_MS = 60_000;
+const SEQUENCED_TRANSCRIPT_EVENTS = new Set(['session.delta', 'session.state', 'artifact.updated']);
+const EVENT_RING_BUFFER_MAX = 256;
 
 const STATIC_MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -89,16 +102,33 @@ function readJsonBody(req, maxBytes = 65536) {
 }
 
 function isLoopbackAddress(addr = '') {
-  const s = String(addr || '');
+  const s = String(addr || '').trim().toLowerCase();
   return s === '127.0.0.1' || s === '::1' || s === '::ffff:127.0.0.1';
 }
 
-function clientIpOf(req) {
-  const cf = req.headers['cf-connecting-ip'];
-  if (typeof cf === 'string' && cf.trim()) return cf.trim();
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
-  return req.socket?.remoteAddress || 'unknown';
+function isTrustedProxyAddress(addr = '') {
+  return isLoopbackAddress(addr);
+}
+
+export function clientIpOf(req, { trustCfHeader = true } = {}) {
+  const remote = req?.socket?.remoteAddress || '';
+  if (isTrustedProxyAddress(remote)) {
+    if (trustCfHeader) {
+      const cf = req?.headers?.['cf-connecting-ip'];
+      if (typeof cf === 'string' && cf.trim()) return cf.trim();
+    }
+    const xff = req?.headers?.['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
+  }
+  return remote || 'unknown';
+}
+
+export function safeSecretEquals(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function isHttpsRequest(req) {
@@ -137,6 +167,7 @@ export class MobileRemoteGateway {
     adminPort = 0,
     upstream = null,
     tunnelManager = null,
+    studioBridge = null,
   } = {}) {
     this.stateDir = ensurePrivateDir(stateDir);
     this.sharedRuntimeDir = ensurePrivateDir(sharedRuntimeDir);
@@ -153,6 +184,11 @@ export class MobileRemoteGateway {
     this.pairing = new PairingStore({ stateDir: this.stateDir });
     this.upstream = upstream || new AntigravityUpstream({ sharedRuntimeDir: this.sharedRuntimeDir });
     this.transcriptHub = new TranscriptHub(this.upstream);
+    this.studioBridge =
+      studioBridge ||
+      new StudioBridgeClient({
+        getAppDataDir: () => this.upstream.getRuntimeInfo().appDataDir,
+      });
     this.tunnel = tunnelManager || new TunnelManager({ stateDir: this.stateDir });
     this.tunnel.on('change', (snap) => {
       if (snap.phase === 'running' && snap.publicUrl && !this.pairing.getActiveOffer()) {
@@ -164,6 +200,37 @@ export class MobileRemoteGateway {
     this.dataServer = null;
     this.dataState = { listening: false, host: '', port: 0, error: '' };
     this.wsClients = new Set(); // Set<{ ws, deviceId }>
+    this.writeRateWindows = new Map(); // deviceId -> number[]
+    this.writeIdempotencyCache = new Map(); // `${deviceId}\0${method}\0${clientMsgId}` -> { promise, expiresAt }
+    this.eventSeq = 0;
+    this.eventRingBuffer = []; // Array<{ seq, conversationId, event, data }>
+    this._installTranscriptEventSequencer();
+  }
+
+  _installTranscriptEventSequencer() {
+    const hub = this.transcriptHub;
+    const origBroadcast = hub._broadcast.bind(hub);
+    hub._broadcast = (entry, eventName, data) => {
+      let payload = data;
+      if (SEQUENCED_TRANSCRIPT_EVENTS.has(eventName) && data && typeof data === 'object') {
+        const seq = ++this.eventSeq;
+        payload = { ...data, seq };
+        this._recordSequencedEvent(
+          seq,
+          String(data.conversationId || entry?.conversationId || ''),
+          eventName,
+          payload
+        );
+      }
+      return origBroadcast(entry, eventName, payload);
+    };
+  }
+
+  _recordSequencedEvent(seq, conversationId, event, data) {
+    this.eventRingBuffer.push({ seq, conversationId, event, data });
+    if (this.eventRingBuffer.length > EVENT_RING_BUFFER_MAX) {
+      this.eventRingBuffer.splice(0, this.eventRingBuffer.length - EVENT_RING_BUFFER_MAX);
+    }
   }
 
   _saveSettings() {
@@ -306,7 +373,10 @@ export class MobileRemoteGateway {
     if (this.dataServer) {
       const srv = this.dataServer;
       this.dataServer = null;
-      await new Promise((resolve) => srv.close(() => resolve()));
+      await new Promise((resolve) => {
+        srv.close(() => resolve());
+        srv.closeAllConnections?.();
+      });
     }
     this.dataState = { listening: false, host: '', port: 0, error: '' };
   }
@@ -395,7 +465,7 @@ export class MobileRemoteGateway {
     }
 
     const secret = String(req.headers['x-agy-admin-secret'] || '');
-    if (secret !== this.adminSecret) {
+    if (!safeSecretEquals(secret, this.adminSecret)) {
       return sendJson(res, 401, { ok: false, error: 'Unauthorized admin request' });
     }
 
@@ -501,12 +571,15 @@ export class MobileRemoteGateway {
       return;
     }
 
+    const tunnelProv = this.tunnel?.snapshot?.()?.provider || '';
+    const trustCfHeader = tunnelProv === 'cloudflare' || tunnelProv === 'named';
+
     // 2. QR Code scan landing route: /pair?t=<token>
     if (req.method === 'GET' && pathname === '/pair') {
       const token = url.searchParams.get('t') || '';
       const result = this.pairing.acceptToken(token, {
         userAgent: req.headers['user-agent'] || '',
-        ip: clientIpOf(req),
+        ip: clientIpOf(req, { trustCfHeader }),
       });
       if (!result.ok) {
         return sendHtml(res, 403, renderPairHandoffHtml({ ok: false }));
@@ -523,7 +596,7 @@ export class MobileRemoteGateway {
         const body = await readJsonBody(req, 4096);
         const result = this.pairing.claimPin(body.pin, {
           userAgent: req.headers['user-agent'] || '',
-          ip: clientIpOf(req),
+          ip: clientIpOf(req, { trustCfHeader }),
         });
         if (!result.ok) {
           const status = result.code === 'rate_limited' ? 429 : 403;
@@ -648,7 +721,22 @@ export class MobileRemoteGateway {
     const fullPath = path.join(baseDir, clean);
     if (!fs.existsSync(fullPath)) return sendJson(res, 404, { ok: false, error: 'Asset missing' });
 
-    const buf = fs.readFileSync(fullPath);
+    let realFile;
+    try {
+      const realBase = fs.realpathSync(baseDir);
+      const basePrefix = realBase.endsWith(path.sep) ? realBase : realBase + path.sep;
+      realFile = fs.realpathSync(fullPath);
+      if (!realFile.startsWith(basePrefix)) {
+        return sendJson(res, 404, { ok: false, error: 'Not found' });
+      }
+      if (!fs.statSync(realFile).isFile()) {
+        return sendJson(res, 404, { ok: false, error: 'Not found' });
+      }
+    } catch {
+      return sendJson(res, 404, { ok: false, error: 'Not found' });
+    }
+
+    const buf = fs.readFileSync(realFile);
     res.writeHead(200, {
       'Content-Type': mime,
       'Content-Length': buf.length,
@@ -659,11 +747,52 @@ export class MobileRemoteGateway {
     res.end(buf);
   }
 
+  _isAllowedWsOrigin(req) {
+    const originHeader = req.headers.origin;
+    if (originHeader === undefined || originHeader === '') return true;
+    let originUrl;
+    try {
+      originUrl = new URL(String(originHeader));
+    } catch {
+      return false;
+    }
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+      return false;
+    }
+    const reqHost = String(req.headers.host || '').trim().toLowerCase();
+    if (reqHost && originUrl.host.toLowerCase() === reqHost) {
+      return true;
+    }
+    if (isLoopbackAddress(req.socket?.remoteAddress)) {
+      const fwdHost = String(req.headers['x-forwarded-host'] || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      if (fwdHost && originUrl.host.toLowerCase() === fwdHost) {
+        return true;
+      }
+    }
+    const publicUrl = this.tunnel?.snapshot?.()?.publicUrl;
+    if (publicUrl) {
+      try {
+        if (new URL(publicUrl).origin.toLowerCase() === originUrl.origin.toLowerCase()) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
   _handleDataUpgrade(req, socket, head) {
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname !== '/ws') {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
+      return;
+    }
+
+    if (!this._isAllowedWsOrigin(req)) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () => socket.destroy());
       return;
     }
 
@@ -725,7 +854,9 @@ export class MobileRemoteGateway {
     const params = msg.p && typeof msg.p === 'object' ? msg.p : {};
 
     try {
-      const result = await this._dispatchMobileMethod(ws, deviceId, method, params);
+      const result = WRITE_RPC_METHODS.has(method)
+        ? await this._executeWriteRpc(ws, deviceId, method, params)
+        : await this._dispatchMobileMethod(ws, deviceId, method, params);
       ws.sendJson({ t: 'res', id, ok: true, r: result });
     } catch (err) {
       ws.sendJson({
@@ -735,6 +866,117 @@ export class MobileRemoteGateway {
         e: { code: err.code || 'rpc_error', msg: err.message || '请求失败' },
       });
     }
+  }
+
+  _checkAndRecordWriteRate(deviceId) {
+    const now = Date.now();
+    const cutoff = now - WRITE_RATE_WINDOW_MS;
+    const timestamps = (this.writeRateWindows.get(deviceId) || []).filter((ts) => ts > cutoff);
+    if (timestamps.length >= WRITE_RATE_LIMIT) {
+      this.writeRateWindows.set(deviceId, timestamps);
+      const err = new Error('操作过于频繁，请稍后再试');
+      err.code = 'rate_limited';
+      throw err;
+    }
+    timestamps.push(now);
+    this.writeRateWindows.set(deviceId, timestamps);
+  }
+
+  _sweepWriteIdempotencyCache(now = Date.now()) {
+    for (const [key, entry] of this.writeIdempotencyCache.entries()) {
+      if (entry.expiresAt <= now) {
+        this.writeIdempotencyCache.delete(key);
+      }
+    }
+    if (this.writeIdempotencyCache.size > 512) {
+      const excess = this.writeIdempotencyCache.size - 512;
+      let i = 0;
+      for (const key of this.writeIdempotencyCache.keys()) {
+        this.writeIdempotencyCache.delete(key);
+        if (++i >= excess) break;
+      }
+    }
+  }
+
+  async _executeWriteRpc(ws, deviceId, method, params) {
+    const now = Date.now();
+    const rawMsgId = typeof params.clientMsgId === 'string' ? params.clientMsgId.trim() : '';
+    const clientMsgId = rawMsgId.length > 0 && rawMsgId.length <= 128 ? rawMsgId : '';
+    const idemKey = clientMsgId ? `${deviceId}\0${method}\0${clientMsgId}` : '';
+
+    if (idemKey) {
+      const cached = this.writeIdempotencyCache.get(idemKey);
+      if (cached) {
+        if (cached.expiresAt > now) {
+          return await cached.promise;
+        }
+        this.writeIdempotencyCache.delete(idemKey);
+      }
+    }
+
+    this._checkAndRecordWriteRate(deviceId);
+
+    const execPromise = Promise.resolve().then(() => this._dispatchMobileMethod(ws, deviceId, method, params));
+    if (idemKey) {
+      this._sweepWriteIdempotencyCache(now);
+      const entry = { promise: execPromise, expiresAt: now + WRITE_IDEMPOTENCY_TTL_MS };
+      this.writeIdempotencyCache.set(idemKey, entry);
+      execPromise.then(
+        () => {
+          if (this.writeIdempotencyCache.get(idemKey) === entry) {
+            entry.expiresAt = Date.now() + WRITE_IDEMPOTENCY_TTL_MS;
+          }
+        },
+        () => {
+          if (this.writeIdempotencyCache.get(idemKey) === entry) {
+            this.writeIdempotencyCache.delete(idemKey);
+          }
+        }
+      );
+    }
+
+    return await execPromise;
+  }
+
+  async _resolveProjectContext(conversationId) {
+    const cid = String(conversationId || '').trim();
+    const rt = this.upstream.getRuntimeInfo();
+    const isAllowlist = this.pairing.getPolicy().visibilityMode === 'allowlist';
+    let conv = null;
+
+    if (cid) {
+      conv = await this.upstream.getConversation(cid);
+      if (!this.pairing.isConversationVisible(conv)) {
+        const e = new Error('该对话未对移动设备开放');
+        e.code = 'forbidden';
+        throw e;
+      }
+    } else if (isAllowlist) {
+      const e = new Error('该对话未对移动设备开放');
+      e.code = 'forbidden';
+      throw e;
+    }
+
+    let projectCwd =
+      conv?.projectCwd ||
+      (conv?.projectId ? rt.projects?.[conv.projectId]?.cwd : '') ||
+      '';
+    let fallbackProjectName = '';
+
+    if (!projectCwd && !isAllowlist) {
+      const firstProj = Object.values(rt.projects || {}).find((p) => p?.cwd);
+      if (firstProj) {
+        projectCwd = firstProj.cwd;
+        fallbackProjectName = firstProj.name || '';
+      }
+    }
+
+    const projectName =
+      conv?.projectName ||
+      fallbackProjectName ||
+      (projectCwd ? path.basename(projectCwd) : '');
+
+    return { conv, projectCwd, projectName };
   }
 
   async _dispatchMobileMethod(ws, deviceId, method, params) {
@@ -784,6 +1026,7 @@ export class MobileRemoteGateway {
           ...transcript,
           artifacts,
           telemetry: this.upstream.getConversationTelemetry(cid),
+          latestSeq: this.eventSeq,
         };
       }
 
@@ -870,8 +1113,31 @@ export class MobileRemoteGateway {
           e.code = 'forbidden';
           throw e;
         }
+        const wasWatching = Boolean(this.transcriptHub.watchers?.has(cid));
         this.transcriptHub.subscribe(cid, ws);
-        return { subscribed: cid };
+        let replayed = 0;
+        let needsResync = false;
+        const hasSinceSeq =
+          params.sinceSeq !== undefined &&
+          params.sinceSeq !== null &&
+          params.sinceSeq !== '' &&
+          typeof params.sinceSeq !== 'boolean' &&
+          Number.isFinite(Number(params.sinceSeq));
+        if (hasSinceSeq) {
+          const sinceSeq = Number(params.sinceSeq);
+          const oldestSeq = this.eventRingBuffer.length > 0 ? this.eventRingBuffer[0].seq : 0;
+          if (!wasWatching || sinceSeq > this.eventSeq || (oldestSeq > 0 && sinceSeq < oldestSeq - 1)) {
+            needsResync = true;
+          } else {
+            for (const item of this.eventRingBuffer) {
+              if (item.conversationId === cid && item.seq > sinceSeq) {
+                ws.sendJson({ t: 'evt', e: item.event, d: item.data });
+                replayed += 1;
+              }
+            }
+          }
+        }
+        return { subscribed: cid, replayed, latestSeq: this.eventSeq, needsResync };
       }
 
       case 'session.unsubscribe': {
@@ -996,6 +1262,45 @@ export class MobileRemoteGateway {
         return file;
       }
 
+      case 'studio.overview': {
+        const cid = String(params.conversationId || '').trim();
+        const isAllowlist = this.pairing.getPolicy().visibilityMode === 'allowlist';
+        if (cid) {
+          const conv = await this.upstream.getConversation(cid);
+          if (!this.pairing.isConversationVisible(conv)) {
+            const e = new Error('该对话未对移动设备开放');
+            e.code = 'forbidden';
+            throw e;
+          }
+        }
+        const overview = await this.studioBridge.getStudioOverview(cid);
+        if (isAllowlist && !cid && overview && typeof overview === 'object') {
+          return { ...overview, lineage: null, opusGate: null, worktrees: [] };
+        }
+        return overview;
+      }
+
+      case 'project.gitStatus': {
+        const { projectCwd, projectName } = await this._resolveProjectContext(params.conversationId);
+        if (!projectCwd) {
+          return { available: false, files: [], worktrees: [] };
+        }
+        const status = await this.studioBridge.getProjectGitStatus(projectCwd);
+        return {
+          ...status,
+          projectName,
+        };
+      }
+
+      case 'project.gitDiff': {
+        const relPath = String(params.path || '');
+        const { projectCwd } = await this._resolveProjectContext(params.conversationId);
+        if (!projectCwd) {
+          return { available: false, path: relPath, diff: '' };
+        }
+        return await this.studioBridge.getProjectGitDiff(projectCwd, relPath);
+      }
+
       default: {
         const e = new Error(`未知方法: ${method}`);
         e.code = 'forbidden';
@@ -1006,12 +1311,17 @@ export class MobileRemoteGateway {
 
   async close() {
     this.transcriptHub.closeAll();
+    this.writeRateWindows.clear();
+    this.writeIdempotencyCache.clear();
     await this.tunnel.stop();
     await this._stopDataServer();
     if (this.adminServer) {
       const srv = this.adminServer;
       this.adminServer = null;
-      await new Promise((resolve) => srv.close(() => resolve()));
+      await new Promise((resolve) => {
+        srv.close(() => resolve());
+        srv.closeAllConnections?.();
+      });
     }
     for (const dir of [this.stateDir, this.sharedRuntimeDir]) {
       try {

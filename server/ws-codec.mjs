@@ -109,10 +109,10 @@ export class WebSocketClient extends EventEmitter {
   }
 
   terminate() {
-    if (this.readyState === 3) return;
     try {
-      this.socket.destroy();
+      if (!this.socket.destroyed) this.socket.destroy();
     } catch {}
+    if (this.readyState === 3) return;
     this._cleanup(1006, 'terminated');
   }
 
@@ -171,6 +171,15 @@ export class WebSocketClient extends EventEmitter {
         return;
       }
 
+      if (!masked) {
+        this.close(1002, 'Protocol error: client frame must be masked');
+        try {
+          this.socket.end();
+        } catch {}
+        setTimeout(() => this.terminate(), 100).unref?.();
+        return;
+      }
+
       if (payloadLen === 126) {
         if (this.buffer.length < 4) return;
         payloadLen = this.buffer.readUInt16BE(2);
@@ -219,6 +228,9 @@ export class WebSocketClient extends EventEmitter {
           const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
           const reason = payload.length > 2 ? payload.subarray(2).toString('utf8') : '';
           this.close(1000, 'bye');
+          try {
+            this.socket.end();
+          } catch {}
           this._cleanup(code, reason);
           return;
         }

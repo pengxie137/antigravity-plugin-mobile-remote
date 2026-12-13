@@ -214,6 +214,11 @@ const LHR_URL_RE = new RegExp('https://[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.lhr\\.life
 const CF_EDGE_REGISTERED_RE = /Registered tunnel connection|Connection .* registered/i;
 const CF_ZOMBIE_TUNNEL_RE = /Unauthorized:\s*Tunnel not found|Register tunnel error/i;
 const CF_429_COOLDOWN_MS = 10 * 60_000;
+const HEALTH_MONITOR_INTERVAL_MS = 15_000;
+const WAKE_CLOCK_JUMP_MS = 45_000;
+const WAKE_HEAL_COOLDOWN_MS = 120_000;
+const WAKE_HEAL_WINDOW_MS = 3_600_000;
+const WAKE_HEAL_MAX_PER_HOUR = 3;
 
 export class TunnelManager extends EventEmitter {
   constructor({ stateDir }) {
@@ -231,11 +236,86 @@ export class TunnelManager extends EventEmitter {
     this.child = null;
     this.restartTimer = null;
     this.stableRunTimer = null;
+    this.healthTimer = null;
+    this._lastHealthTick = 0;
+    this._lastNetFingerprint = '';
+    this._wakeRestarts = [];
     this.reconnectAttempt = 0;
     this.cfRateLimitedUntil = 0;
     this.desired = null;
 
     this._reapOrphanChild();
+  }
+
+  _computeNetFingerprint() {
+    try {
+      return listLanCandidates()
+        .map((c) => c.address)
+        .sort()
+        .join(',');
+    } catch {
+      return '';
+    }
+  }
+
+  _shouldTriggerWakeHeal(nowMs = Date.now()) {
+    const now = Number(nowMs);
+    if (!Number.isFinite(now)) return false;
+    const cutoff = now - WAKE_HEAL_WINDOW_MS;
+    this._wakeRestarts = this._wakeRestarts.filter((ts) => ts > cutoff);
+    if (this._wakeRestarts.length >= WAKE_HEAL_MAX_PER_HOUR) {
+      return false;
+    }
+    const last = this._wakeRestarts[this._wakeRestarts.length - 1];
+    if (last !== undefined && now - last < WAKE_HEAL_COOLDOWN_MS) {
+      return false;
+    }
+    this._wakeRestarts.push(now);
+    return true;
+  }
+
+  _stopHealthMonitor() {
+    if (this.healthTimer) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
+    }
+  }
+
+  _startHealthMonitor() {
+    this._stopHealthMonitor();
+    if (this.phase !== 'running' || (this.mode !== 'quick' && this.mode !== 'named')) {
+      return;
+    }
+    this._lastHealthTick = Date.now();
+    this._lastNetFingerprint = this._computeNetFingerprint();
+    this.healthTimer = setInterval(() => {
+      if (this.phase !== 'running' || (this.mode !== 'quick' && this.mode !== 'named')) {
+        this._stopHealthMonitor();
+        return;
+      }
+      const now = Date.now();
+      const elapsed = now - this._lastHealthTick;
+      this._lastHealthTick = now;
+
+      const nextFingerprint = this._computeNetFingerprint();
+      const clockJumped = elapsed > WAKE_CLOCK_JUMP_MS;
+      const netChanged = Boolean(nextFingerprint) && nextFingerprint !== this._lastNetFingerprint;
+      this._lastNetFingerprint = nextFingerprint;
+
+      if ((clockJumped || netChanged) && this.child && this._shouldTriggerWakeHeal(now)) {
+        this._stopHealthMonitor();
+        const victim = this.child;
+        try {
+          victim.kill();
+        } catch {}
+        setTimeout(() => {
+          try {
+            if (victim.exitCode === null && victim.signalCode === null) victim.kill('SIGKILL');
+          } catch {}
+        }, 1500).unref?.();
+      }
+    }, HEALTH_MONITOR_INTERVAL_MS);
+    this.healthTimer.unref?.();
   }
 
   _reapOrphanChild() {
@@ -508,6 +588,7 @@ export class TunnelManager extends EventEmitter {
             if (this.phase === 'running') this.reconnectAttempt = 0;
           }, 15_000);
           this.stableRunTimer.unref?.();
+          this._startHealthMonitor();
         }
         this.emit('change', this.snapshot());
         finish(true);
@@ -594,6 +675,7 @@ export class TunnelManager extends EventEmitter {
         if (this.child === child) {
           this.child = null;
           clearTimeout(this.stableRunTimer);
+          this._stopHealthMonitor();
           try {
             fs.rmSync(this.orphanFile, { force: true });
           } catch {}
@@ -619,6 +701,7 @@ export class TunnelManager extends EventEmitter {
   async stop({ clearSaved = false } = {}) {
     this.desired = null;
     clearTimeout(this.stableRunTimer);
+    this._stopHealthMonitor();
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
